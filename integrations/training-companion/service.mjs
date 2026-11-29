@@ -1,3 +1,4 @@
+import {applyFeedback,preserveFeedback,rirJSON,setFeedbackJSON,exerciseFeedbackJSON,workoutFeedbackJSON,recoveryFeedbackJSON,feedbackPatchJSON} from './feedback.mjs';
 import { createHash, randomUUID } from 'node:crypto';
 import { createRemoteJWKSet, jwtVerify } from 'jose';
 import { schemas, descriptions } from './schemas.mjs';
@@ -81,7 +82,7 @@ export function createOperations(store, {profileFor=()=>null} = {}) {
       if (name === 'get_profile') return { ...state.profile, ...(profileFor(identity)??{}), athleteId: identity.athleteId };
       if (name === 'list_workouts') {
         const rows = Object.values(state.workouts).sort((a, b) => b.updatedAt.localeCompare(a.updatedAt) || b.id.localeCompare(a.id));
-        return { workouts: rows.slice(0, 100), total: rows.length, truncated: rows.length > 100 };
+        return { workouts: rows.slice(args.offset,args.offset+args.limit), total: rows.length, truncated: args.offset+args.limit < rows.length, nextOffset:args.offset+args.limit < rows.length ? args.offset+args.limit : null };
       }
       if (name === 'search_exercises') {
         const terms = normalizeName(args.query).split(' ').filter(Boolean);
@@ -105,7 +106,10 @@ export function createOperations(store, {profileFor=()=>null} = {}) {
       }
       const savedAt = new Date().toISOString();
       if (name === 'delete_workout') delete state.workouts[id];
-      else if (libraryOperation) {
+      else if (name === 'update_workout_feedback') {
+        try {state.workouts[id]={...applyFeedback(structuredClone(get(id)),args.patch),revision,updatedAt:savedAt};}
+        catch(e){fail(400,'invalid_feedback',e.message);}
+      } else if (libraryOperation) {
         const proposedNames = [args.exercise.name,...args.exercise.aliases].map(normalizeName);
         if (new Set(proposedNames).size !== proposedNames.length) fail(400,'duplicate_alias','Use distinct names and aliases.');
         const duplicate = Object.values(library).find(e => e.id !== id && [e.name,...e.aliases].some(n => proposedNames.includes(normalizeName(n))));
@@ -113,7 +117,8 @@ export function createOperations(store, {profileFor=()=>null} = {}) {
         state.exercises = library;
         library[id] = {id,revision,...args.exercise,updatedAt:savedAt};
       } else {
-        const workout = structuredClone(args.workout);
+        let workout = structuredClone(args.workout);
+        if(name==='update_workout'){if(get(id).status!==workout.status)fail(409,'status_conflict','Create a separate plan or completed session; do not change record status.');try{workout=preserveFeedback(get(id),workout);}catch(e){fail(409,'feedback_conflict',e.message);}}
         for (const e of workout.exercises) {
           if (!e.exerciseId) continue;
           const definition = library[e.exerciseId];
@@ -141,6 +146,7 @@ export function createOperations(store, {profileFor=()=>null} = {}) {
 
 // These match the strict shared schemas; no athlete or ownership arguments are exposed.
 const setSchema = { type: 'object', additionalProperties: false, properties: {
+  targetRepsInReserve:rirJSON, ...setFeedbackJSON,
   reps: { type: ['integer', 'null'], minimum: 0, maximum: 10000 },
   seconds: { type: ['number', 'null'], minimum: 0, maximum: 86400 },
   load: { type: ['number', 'null'], minimum: 0, maximum: 10000 },
@@ -148,6 +154,8 @@ const setSchema = { type: 'object', additionalProperties: false, properties: {
   loadMeaning: { type: 'string', enum: ['per_hand', 'total', 'bodyweight', 'assistance', 'unspecified'] },
   side: { type: 'string', enum: ['both', 'left', 'right', 'per_side', 'unspecified'] },
 } };
+const {repsInReserve: _rir,notes: _notes,...prescriptionProperties}=setSchema.properties;
+setSchema.properties.prescription={type:'object',additionalProperties:false,properties:prescriptionProperties};
 const text = maxLength => ({type:'string',maxLength});
 const names = {type:'array',maxItems:30,items:{type:'string',minLength:1,maxLength:160}};
 const exerciseSchema = {type:'object',additionalProperties:false,required:['name'],properties:{
@@ -156,23 +164,26 @@ const exerciseSchema = {type:'object',additionalProperties:false,required:['name
 }};
 const guidanceSchema = {...exerciseSchema,required:['id','revision','updatedAt','name'],properties:{...exerciseSchema.properties,id:{type:'string',format:'uuid'},revision:{type:'integer',minimum:1},updatedAt:{type:'string',format:'date-time'}}};
 const workoutSchema = { type: 'object', additionalProperties: false, required: ['title', 'date', 'status', 'exercises'], properties: {
+  feedback:{...workoutFeedbackJSON,type:['object','null']},recoveryFeedback:{...recoveryFeedbackJSON,type:['object','null']},
   title: { type: 'string', minLength: 1, maxLength: 160 }, date: { type: 'string', format: 'date' },
   status: { type: 'string', enum: ['planned', 'completed'] }, notes: { type: 'string', maxLength: 3000 },
   exercises: { type: 'array', minItems: 1, maxItems: 50, items: { type: 'object', additionalProperties: false, required: ['name', 'sets'], properties: {
-    exerciseId:{type:'string',format:'uuid'},exerciseRevision:{type:'integer',minimum:1},notes:text(3000),guidance:guidanceSchema,
+    feedback:{...exerciseFeedbackJSON,type:['object','null']},exerciseId:{type:'string',format:'uuid'},exerciseRevision:{type:'integer',minimum:1},notes:text(3000),guidance:guidanceSchema,
     name: { type: 'string', minLength: 1, maxLength: 160 }, sets: { type: 'array', maxItems: 100, items: setSchema },
   } } },
 } };
 export const tools = Object.keys(schemas).map(name => {
   const write = /^(create|update|delete)_/.test(name);
   const properties = {};
-  if (['get_workout', 'update_workout', 'delete_workout','get_exercise','update_exercise'].includes(name)) properties.id = { type: 'string', format: 'uuid' };
+  if (['get_workout', 'update_workout', 'update_workout_feedback', 'delete_workout','get_exercise','update_exercise'].includes(name)) properties.id = { type: 'string', format: 'uuid' };
   if (write) properties.operationId = { type: 'string', format: 'uuid' };
-  if (['update_workout', 'delete_workout','update_exercise'].includes(name)) properties.expectedRevision = { type: 'integer', minimum: 1 };
+  if (['update_workout', 'update_workout_feedback', 'delete_workout','update_exercise'].includes(name)) properties.expectedRevision = { type: 'integer', minimum: 1 };
+  if(name==='update_workout_feedback')properties.patch=feedbackPatchJSON;
   if (['create_workout', 'update_workout'].includes(name)) properties.workout = workoutSchema;
   if (['create_exercise','update_exercise'].includes(name)) properties.exercise = exerciseSchema;
+  if(name==='list_workouts')Object.assign(properties,{offset:{type:'integer',minimum:0},limit:{type:'integer',minimum:1,maximum:100}});
   if (name === 'search_exercises') Object.assign(properties,{query:text(160),offset:{type:'integer',minimum:0},limit:{type:'integer',minimum:1,maximum:50}});
-  return { name, description: descriptions[name], inputSchema: { type: 'object', additionalProperties: false, properties, required: name === 'search_exercises' ? [] : Object.keys(properties) },
+  return { name, description: descriptions[name], inputSchema: { type: 'object', additionalProperties: false, properties, required: ['search_exercises','list_workouts'].includes(name) ? [] : Object.keys(properties) },
     annotations: { readOnlyHint: !write, destructiveHint: name === 'delete_workout', idempotentHint: true, openWorldHint: false },
     securitySchemes: [{ type: 'oauth2', scopes: write ? scopes : scopes.slice(0, 1) }] };
 });

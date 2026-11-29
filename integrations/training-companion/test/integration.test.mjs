@@ -211,8 +211,99 @@ test('captioned raster media validation, pagination and MCP discovery are bounde
  const page=(await call('search_exercises',{limit:1})).data;assert.equal(page.nextOffset,1);
  const second=(await call('search_exercises',{limit:1,offset:page.nextOffset})).data;assert.equal(second.nextOffset,null);assert.notEqual(page.exercises[0].id,second.exercises[0].id);
  const response=await handler(new Request(origin+'/api/training/mcp',{method:'POST',headers:{authorization:tokens.a,'content-type':'application/json'},body:JSON.stringify({jsonrpc:'2.0',id:1,method:'tools/list'})}));
- const metadata=(await response.json()).result.tools;assert.equal(metadata.length,10);
+ const metadata=(await response.json()).result.tools;assert.equal(metadata.length,11);
  assert.deepEqual(metadata.find(t=>t.name==='search_exercises').inputSchema.required,[]);
  assert.equal(metadata.find(t=>t.name==='create_exercise').annotations.readOnlyHint,false);
  assert.ok(metadata.find(t=>t.name==='create_workout').inputSchema.properties.workout.properties.exercises.items.properties.guidance);
+});
+
+test('feedback MCP round trip, partial merge, revision/retry, privacy and revoked access',async t=>{
+ const {call,store,tokens}=await fixture(t);
+ const workout={...structuredClone(sampleWorkout),status:'completed',feedback:{energyBefore:4},exercises:[{name:'Sample row',feedback:{bandResistance:'Sample blue band'},sets:[{reps:10,seconds:null,load:15,unit:'lb',loadMeaning:'per_hand',side:'both',repsInReserve:2,notes:'Controlled',prescription:{reps:12,seconds:null,load:15,unit:'lb',loadMeaning:'per_hand',side:'both',targetRepsInReserve:3}}]}]};
+ const created=await call('create_workout',{operationId:randomUUID(),workout});assert.equal(created.status,200);
+ const id=created.data.id;
+ const args={id,expectedRevision:1,operationId:randomUUID(),patch:{feedback:{enjoyment:5},exercises:[{exerciseIndex:0,feedback:{difficulty:3,discomfort:0},sets:[{setIndex:0,repsInReserve:5}]}],recoveryFeedback:{muscleSoreness:2,location:'Upper back',notes:'User reported',date:'2026-11-28'}}};
+ const patched=(await call('update_workout_feedback',args,{mcp:true})).data.result.structuredContent;
+ assert.equal(patched.revision,2);assert.equal(patched.workout.feedback.energyBefore,4);assert.equal(patched.workout.exercises[0].feedback.bandResistance,'Sample blue band');assert.equal(patched.workout.exercises[0].sets[0].notes,'Controlled');assert.equal(patched.workout.exercises[0].sets[0].reps,10);assert.equal(patched.workout.exercises[0].sets[0].prescription.reps,12);
+ assert.deepEqual((await call('get_workout',{id},{mcp:true})).data.result.structuredContent,patched.workout);
+ assert.equal((await call('update_workout_feedback',args)).data.replayed,true);
+ assert.equal((await call('update_workout_feedback',{...args,patch:{notes:'Different'}})).status,409);
+ assert.equal((await call('update_workout_feedback',{...args,operationId:randomUUID()})).data.code,'revision_conflict');
+ assert.equal((await call('update_workout_feedback',args,{user:'b'})).status,404);
+ const readonly=await credential('sample-a',{scope:'read:training'});
+ assert.equal((await call('update_workout_feedback',args,{token:readonly})).status,403);
+ const cleared=await call('update_workout_feedback',{id,expectedRevision:2,operationId:randomUUID(),patch:{exercises:[{exerciseIndex:0,sets:[{setIndex:0,repsInReserve:null}]}]}});assert.equal(cleared.data.workout.exercises[0].sets[0].repsInReserve,null);assert.equal(cleared.data.workout.exercises[0].sets[0].notes,'Controlled');
+ const member=await store.get(identityKey('sample-a'));await store.put(identityKey('sample-a'),{...member.data,active:false},member.etag);
+ assert.equal((await call('update_workout_feedback',args,{token:tokens.a})).status,403);
+});
+
+test('feedback validation rejects invalid scales, dates, indexes, actual-on-plan and performance injection atomically',async t=>{
+ const {call}=await fixture(t);const made=(await call('create_workout',{operationId:randomUUID(),workout:{...sampleWorkout,status:'completed'}})).data;
+ for(const patch of [
+  {feedback:{overallDifficulty:0}},{feedback:{energyBefore:6}},{feedback:{enjoyment:1.5}},
+  {recoveryFeedback:{muscleSoreness:11}},{recoveryFeedback:{date:'2026-02-30'}},
+  {exercises:[{exerciseIndex:0,feedback:{difficulty:6}}]},
+  {exercises:[{exerciseIndex:0,feedback:{discomfort:-1}}]},
+  ...[-1,1.5,6].map(repsInReserve=>({exercises:[{exerciseIndex:0,sets:[{setIndex:0,repsInReserve}]}]})),
+  {exercises:[{exerciseIndex:0,sets:[{setIndex:0,reps:99}]}]},
+  {exercises:[{exerciseIndex:20,feedback:{difficulty:3}}]},
+  {exercises:[{exerciseIndex:0,sets:[{setIndex:50,notes:'Unknown'}]}]},
+  {exercises:[{exerciseIndex:0},{exerciseIndex:0}]},
+  {exercises:[{exerciseIndex:0,sets:[{setIndex:0},{setIndex:0}]}]},
+  {notes:'x'.repeat(3001)}, {athleteId:'sample-sam'},
+ ])assert.equal((await call('update_workout_feedback',{id:made.id,expectedRevision:1,operationId:randomUUID(),patch})).status,400,JSON.stringify(patch));
+ assert.deepEqual((await call('get_workout',{id:made.id})).data,made.workout);
+ assert.equal((await call('update_workout',{id:made.id,expectedRevision:1,operationId:randomUUID(),workout:sampleWorkout})).data.code,'status_conflict');
+ const plan=(await call('create_workout',{operationId:randomUUID(),workout:sampleWorkout})).data;
+ assert.equal((await call('update_workout_feedback',{id:plan.id,expectedRevision:1,operationId:randomUUID(),patch:{notes:'No'}})).status,400);
+ const invalid=structuredClone(sampleWorkout);invalid.exercises[0].sets[0].repsInReserve=2;
+ assert.equal((await call('create_workout',{operationId:randomUUID(),workout:invalid})).status,400);
+});
+
+test('legacy replacements preserve feedback and prescription; independent future plans cannot change completed history',async t=>{
+ const {call}=await fixture(t);const {createSession,finishSet,completedWorkout}=await import('../ui/session.js');const {asPlan,feedbackDiff}=await import('../ui/feedback.js');
+ const prescription=structuredClone(sampleWorkout);prescription.exercises[0].sets[0].targetRepsInReserve=3;
+ const plan=(await call('create_workout',{operationId:randomUUID(),workout:prescription})).data;
+ const session=createSession(plan.workout,'2026-11-29');finishSet(session,{...session.queue[0].target,seconds:15,repsInReserve:1,notes:'Actual set note'},0);session.feedback.energyBefore=2;session.exerciseFeedback[0]={difficulty:4};
+ const actual=(await call('create_workout',{operationId:randomUUID(),workout:completedWorkout(session)})).data;
+ assert.equal(actual.workout.exercises[0].sets[0].targetRepsInReserve,undefined);assert.equal(actual.workout.exercises[0].sets[0].prescription.targetRepsInReserve,3);
+ const legacy={...sampleWorkout,status:'completed',notes:'Old client correction',exercises:[{name:'Wall sit',sets:[{...sampleWorkout.exercises[0].sets[0],seconds:15}]}]};
+ const updated=(await call('update_workout',{id:actual.id,expectedRevision:1,operationId:randomUUID(),workout:legacy})).data;
+ assert.equal(updated.workout.feedback.energyBefore,2);assert.equal(updated.workout.exercises[0].sets[0].repsInReserve,1);assert.equal(updated.workout.exercises[0].sets[0].notes,'Actual set note');
+ const bad=structuredClone(updated.workout);delete bad.id;delete bad.revision;delete bad.updatedAt;bad.exercises[0].sets[0].prescription.seconds=999;
+ assert.equal((await call('update_workout',{id:actual.id,expectedRevision:2,operationId:randomUUID(),workout:bad})).status,409);
+ const next=asPlan(updated.workout);delete next.id;delete next.revision;delete next.updatedAt;next.exercises[0].sets[0].seconds=25;
+ const future=await call('create_workout',{operationId:randomUUID(),workout:next});assert.equal(future.status,200);assert.equal(future.data.workout.feedback,undefined);assert.equal(future.data.workout.exercises[0].sets[0].repsInReserve,undefined);
+ assert.deepEqual((await call('get_workout',{id:actual.id})).data,updated.workout);
+ const edit=structuredClone(updated.workout);edit.exercises[0].sets[0].repsInReserve=5;
+ assert.deepEqual(feedbackDiff(updated.workout,edit),{exercises:[{exerciseIndex:0,sets:[{setIndex:0,repsInReserve:5}]}]});
+ const old=(await call('create_workout',{operationId:randomUUID(),workout:sampleWorkout})).data.workout;assert.equal(Object.hasOwn(old,'feedback'),false);assert.equal(Object.hasOwn(old.exercises[0].sets[0],'repsInReserve'),false);
+});
+
+test('feedback persists across storage restart and histories paginate without changing legacy defaults',async t=>{
+ const dir=await mkdtemp(join(tmpdir(),'rr-feedback-'));const file=join(dir,'state.sqlite');
+ let store=openLocalStore(file);await seedSamples(store);let run=createOperations(store);const identity={athleteId:'sample-alex',permissions:new Set(scopes)};
+ const created=await run(identity,'create_workout',{operationId:randomUUID(),workout:{...sampleWorkout,status:'completed'}});
+ const args={id:created.id,expectedRevision:1,operationId:randomUUID(),patch:{feedback:{overallDifficulty:7,fatigueAfter:3},exercises:[{exerciseIndex:0,feedback:{discomfort:0,bandResistance:'Light band'},sets:[{setIndex:0,repsInReserve:null,notes:'Optional on a timed set'}]}]}};
+ const receipt=await run(identity,'update_workout_feedback',args);store.close();store=openLocalStore(file);t.after(async()=>{store.close();await rm(dir,{recursive:true,force:true});});run=createOperations(store);
+ assert.deepEqual(await run(identity,'get_workout',{id:created.id}),receipt.workout);assert.equal((await run(identity,'update_workout_feedback',args)).replayed,true);
+ const first=await run(identity,'list_workouts',{limit:1});assert.equal(first.nextOffset,1);const second=await run(identity,'list_workouts',{offset:1,limit:1});assert.equal(second.nextOffset,null);assert.notEqual(first.workouts[0].id,second.workouts[0].id);
+ assert.equal((await run(identity,'list_workouts',{})).workouts.length,2);
+ const {tools}=await import('../service.mjs');const tool=tools.find(t=>t.name==='update_workout_feedback');assert.deepEqual(tool.inputSchema.required,['id','operationId','expectedRevision','patch']);assert.equal(tool.annotations.readOnlyHint,false);assert.deepEqual(tool.securitySchemes[0].scopes,scopes);
+ const set=tools.find(t=>t.name==='create_workout').inputSchema.properties.workout.properties.exercises.items.properties.sets.items.properties;
+ assert.equal(set.repsInReserve.maximum,5);assert.equal(set.targetRepsInReserve.maximum,5);assert.ok(set.prescription.properties.targetRepsInReserve);
+});
+
+test('competing feedback writes cannot silently overwrite another report',async t=>{
+ const {call}=await fixture(t);const made=(await call('create_workout',{operationId:randomUUID(),workout:{...sampleWorkout,status:'completed'}})).data;
+ const changes=[{feedback:{enjoyment:3}},{feedback:{energyBefore:4}}].map(patch=>({id:made.id,expectedRevision:1,operationId:randomUUID(),patch}));
+ const results=await Promise.all(changes.map(args=>call('update_workout_feedback',args)));assert.deepEqual(results.map(r=>r.status).sort(),[200,409]);
+ const loser=results.findIndex(r=>r.status===409);const retry=await call('update_workout_feedback',{...changes[loser],operationId:randomUUID(),expectedRevision:2});assert.equal(retry.status,200);assert.deepEqual(retry.data.workout.feedback,{...changes[0].patch.feedback,...changes[1].patch.feedback});
+});
+
+test('timed completion, skipped work and old drafts never fabricate RIR or feedback',async()=>{
+ const {createSession,startTimer,tick,skipSet,completedWorkout}=await import('../ui/session.js');
+ const plan=structuredClone(sampleWorkout);plan.exercises[0].sets[0].seconds=1;plan.exercises[0].sets[0].targetRepsInReserve=2;
+ const s=createSession(plan,'2026-11-29');delete s.feedback;delete s.exerciseFeedback;startTimer(s,'exercise',1,0);assert.equal(tick(s,1000),'set-ended');
+ skipSet(s);const saved=completedWorkout(s);assert.equal(saved.exercises.length,1);assert.equal(saved.exercises[0].sets[0].reps,null);assert.equal(saved.exercises[0].sets[0].repsInReserve,undefined);assert.equal(saved.feedback,undefined);assert.equal(saved.exercises[0].sets[0].prescription.targetRepsInReserve,2);
 });

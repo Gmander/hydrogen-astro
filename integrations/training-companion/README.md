@@ -66,3 +66,6 @@ Validation: 11 integration tests pass (including signed identity isolation, scop
 Visible preview: http://127.0.0.1:8811/training/#library, fictional Alex account. Hidden Node process 28564 serves source build with synthetic SQLite only. Original production route and Sites remain unchanged. Nov26 preview waiver was date-limited; this Nov27 UI release awaits review/approval. After approval: release the source/build/header change, refresh connector discovery (ten total tools), and verify actual GPT/Claude library calls and media workflow. Remaining pacing/rest/side-switch work and measurements/goals are separate upcoming slices.
 
 Canonical publishing source synchronized (13 explicitly selected files, hash parity verified); generated public assets in publishing checkout remain untouched. No commit/push/deploy.
+
+## Structured workout feedback — 2026-11-29
+Implemented locally; not deployed. See [FEEDBACK.md](FEEDBACK.md) for the schema, safe feedback patch MCP operation, pagination, compatibility, validation and release checklist. Twenty-three tests and full Astro build pass. Preview: http://127.0.0.1:8812/training/#feedback . Await user preview approval before publishing.
