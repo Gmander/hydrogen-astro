@@ -1,5 +1,7 @@
 # Training Companion on Runtime Ready
 
+Current local work (2026-11-30): [upgrade audit/plan](UPGRADE.md) and [private image storage](MEDIA.md). 38 tests pass and the production bundle builds. New features are not published; UI/phone acceptance remains pending. Earlier dated release notes below describe prior deployments.
+
 New isolated workout application, built 2026-11-26. Aidan authorized direct production testing of this new route during implementation; no separate preview deployment is required for this release. Sites remains unchanged and canonical for existing records. No migration has run.
 
 Routes: `/training/`, `/api/training/{config,activate,operation,mcp}`, and `/.well-known/oauth-protected-resource/api/training/mcp`.
@@ -67,5 +69,17 @@ Visible preview: http://127.0.0.1:8811/training/#library, fictional Alex account
 
 Canonical publishing source synchronized (13 explicitly selected files, hash parity verified); generated public assets in publishing checkout remain untouched. No commit/push/deploy.
 
+## Production release and second invitation — 2026-11-27
+User approved preview and publication. Commit 89a7c89a3156ed9beb4448c078412cf13b38426f published as deploy 6b09bb6eae95c7a9b83cb875. Eleven tests, integration build and full Astro build pass. Live Library search works; prior owner workouts remain; public checks 200 and unauthenticated MCP 401. Cache-busting /training/?release=89a7c89 exposes fresh navigation in existing tabs.
+Kane completed separate Auth0 signup; verified database subject auth0|6b09bb7e7d3979a9c1dab43d added to production invitation env alongside owner. Same-code config redeploy 6b09bbfd22ad3d8b46943e01 Published. Phone activation/empty space confirmation pending. No owner data sharing, Sites cutover, real record import or completed workout inferred. Both-person usability trial selected; actual assistant discovery/library write and full cross-ID live isolation/revocation still pending.
+
+Safari login fix published 2026-11-27: commit 19856ef, deploy 6b09bd24ee311aa896c07da8. See ui/auth-session.js and test/auth-session.test.mjs. A non-secret sessionStorage flag permits one top-level silent SSO redirect after memory loss; failed callback cannot loop and retains explicit sign-in. No credentials persisted. Activation avoids page reload. Fourteen tests/build pass; owner desktop live check passes, Kane Safari retest pending.
+
+2026-11-27: Kane activation user-confirmed. Shared home inventory/name resolver released as 7bd0f0b + 6506f85. TRAINING_HOME_PROFILE is a production-only private JSON configuration with members [{subject,name}] and equipment [{name,quantity,load,unit}]. get_profile overlays only matching authenticated members; exact Auth0-to-athlete hash binding, no write from reads. EquipmentSource shared_home, synthetic false for confirmed home profiles. Sixteen tests pass; live owner native get_profile confirms eleven equipment entries and Aidan label. No AI editing of inventory yet; Kane live readback and GPT connection pending.
+
+2026-11-28: User approved timed Skip set preview; released commit 408ea88 to production. Seventeen tests and full Astro build pass. Production app returns 200 and live asset SHA-256 exactly matches publishing build. Skip cancels current interval without logging it, then waits for Start on next set. Existing Sites app preserved.
+
 ## Structured workout feedback — 2026-11-29
-Implemented locally; not deployed. See [FEEDBACK.md](FEEDBACK.md) for the schema, safe feedback patch MCP operation, pagination, compatibility, validation and release checklist. Twenty-three tests and full Astro build pass. Preview: http://127.0.0.1:8812/training/#feedback . Await user preview approval before publishing.
+Implemented and tested locally; not deployed. See [FEEDBACK.md](FEEDBACK.md) for exact fields, scales, prescription/actual separation, update_workout_feedback, pagination, legacy preservation and release checks. Twenty-three tests and full publishing Astro build pass. Preview http://127.0.0.1:8812/training/#feedback uses synthetic accounts only. Source and generated assets/function prepared for approval.
+
+Release update 2026-11-29: User approved publication. Commit e3031d3 is live; JS exact hash/CSS normalized content/page 200 verified. Authenticated MCP list_workouts returns new nextOffset. Refresh assistant discovery and verify real phone feedback writes next. No migration or real performance mutation performed.

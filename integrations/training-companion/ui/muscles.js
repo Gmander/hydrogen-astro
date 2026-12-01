@@ -1,0 +1,1 @@
+export const muscleIds=['glutes','quadriceps','hamstrings','calves','chest','lats','upper_back','shoulders','biceps','triceps','abdominals','obliques','spinal_erectors','hip_flexors','adductors','abductors','forearms'];

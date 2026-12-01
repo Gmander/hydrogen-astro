@@ -1,11 +1,190 @@
-// integrations/training-companion/ui/feedback.js
+// apps/training-companion/rr/ui/media.js
 var escape = (v2) => String(v2 ?? "").replace(/[&<>"']/g, (c2) => ({ "&": "&amp;", "<": "&lt;", ">": "&gt;", '"': "&quot;", "'": "&#39;" })[c2]);
+function imageFigure(image) {
+  return `<figure class="reference-image"><button type="button" class="image-expand secondary" data-media-open="${image.imageId ?? "inline"}" aria-label="Expand reference: ${escape(image.caption || "Image")}"><img ${image.imageId ? `data-image-id="${image.imageId}"` : `src="${escape(image.dataUrl)}"`} alt="${escape(image.caption)}" loading="lazy"><span>Expand image \u2197</span></button><figcaption>${escape(image.caption)}${image.source ? `<small>${escape(image.source)}</small>` : ""}</figcaption></figure>`;
+}
+function createMedia({ app: app2, rpc: rpc2, toast: toast2 }) {
+  const cache = /* @__PURE__ */ new Map();
+  let generation = 0;
+  const dialog = document.createElement("dialog");
+  dialog.className = "image-viewer";
+  dialog.setAttribute("aria-label", "Exercise reference image");
+  document.body.append(dialog);
+  const observer = new IntersectionObserver((entries) => {
+    for (const e3 of entries) if (e3.isIntersecting) {
+      observer.unobserve(e3.target);
+      load(e3.target);
+    }
+  });
+  function visible(el) {
+    return el.getClientRects().length > 0;
+  }
+  async function load(el) {
+    const epoch = generation, id = el.dataset.imageId;
+    if (!id || el.src) return;
+    try {
+      let promise = cache.get(id);
+      if (!promise) {
+        promise = rpc2("get_exercise_image", { id, variant: "thumbnail" });
+        cache.set(id, promise);
+        if (cache.size > 16) cache.delete(cache.keys().next().value);
+      }
+      const image = await promise;
+      if (epoch === generation && el.isConnected) el.src = image.dataUrl;
+    } catch {
+      cache.delete(id);
+      if (epoch === generation && el.isConnected) {
+        el.alt = "Image unavailable. Tap to retry full image.";
+      }
+    }
+  }
+  function hydrate() {
+    observer.disconnect();
+    for (const el of app2.querySelectorAll("img[data-image-id]")) if (visible(el)) observer.observe(el);
+  }
+  app2.addEventListener("toggle", hydrate, true);
+  dialog.addEventListener("click", (e3) => {
+    if (e3.target === dialog || e3.target.closest("[data-close-image]")) dialog.close();
+  });
+  dialog.addEventListener("close", () => dialog.replaceChildren());
+  app2.addEventListener("click", async (event) => {
+    const button = event.target.closest("[data-media-open]");
+    if (!button) return;
+    const epoch = generation;
+    try {
+      dialog.innerHTML = '<button type="button" data-close-image>Close image</button><p role="status">Loading full-size reference\u2026</p>';
+      dialog.showModal();
+      const thumbnail = button.querySelector("img"), dataUrl = button.dataset.mediaOpen === "inline" ? thumbnail.src : (await rpc2("get_exercise_image", { id: button.dataset.mediaOpen, variant: "original" })).dataUrl;
+      if (epoch !== generation || !dialog.open) return;
+      dialog.innerHTML = `<button type="button" data-close-image>Close image</button><p>${escape(thumbnail.alt)}</p><div class="image-original"><img src="${escape(dataUrl)}" alt="${escape(thumbnail.alt)}"></div><p class="help">Full-size reference. Use your browser zoom to inspect details.</p>`;
+    } catch (e3) {
+      if (epoch === generation) {
+        dialog.close();
+        toast2(e3.message);
+      }
+    }
+  });
+  return { hydrate, clear() {
+    generation++;
+    observer.disconnect();
+    cache.clear();
+    dialog.close();
+    dialog.replaceChildren();
+  } };
+}
+async function prepareUpload(file) {
+  if (file.size > 3e6 || !["image/png", "image/jpeg", "image/webp"].includes(file.type)) throw Error("Choose a PNG, JPEG or WebP up to 3 MB.");
+  const bitmap = await createImageBitmap(file);
+  try {
+    if (bitmap.width > 8192 || bitmap.height > 8192 || bitmap.width * bitmap.height > 2e7) throw Error("Use an image up to 20 megapixels and 8192 pixels per edge.");
+    const canvas = document.createElement("canvas"), scale2 = Math.min(1, 480 / Math.max(bitmap.width, bitmap.height));
+    canvas.width = Math.max(1, Math.round(bitmap.width * scale2));
+    canvas.height = Math.max(1, Math.round(bitmap.height * scale2));
+    canvas.getContext("2d").drawImage(bitmap, 0, 0, canvas.width, canvas.height);
+    let thumbnailDataUrl;
+    for (const quality of [0.8, 0.6, 0.4, 0.2]) {
+      thumbnailDataUrl = canvas.toDataURL("image/webp", quality);
+      if (thumbnailDataUrl.length < 133360) break;
+    }
+    if (thumbnailDataUrl.length >= 133360) throw Error("Could not make a small thumbnail. Choose a simpler reference image.");
+    const dataUrl = await new Promise((resolve, reject) => {
+      const r2 = new FileReader();
+      r2.onload = () => resolve(r2.result);
+      r2.onerror = () => reject(Error("Could not read image."));
+      r2.readAsDataURL(file);
+    });
+    return { operationId: crypto.randomUUID(), dataUrl, thumbnailDataUrl };
+  } finally {
+    bitmap.close();
+  }
+}
+
+// apps/training-companion/rr/ui/timing.js
+var timingDefaults = { repSeconds: 3, preparationSeconds: 0, sideTransitionSeconds: 5, restSeconds: 60, timedRestSeconds: 0, exerciseRestSeconds: 0, exerciseTransitionSeconds: 0 };
+function timingFor(workout, exercise, set) {
+  return { ...timingDefaults, ...exercise?.guidance?.timing, ...workout?.timing, ...exercise?.timing, ...set?.timing };
+}
+function setDuration(set, timing) {
+  const active = set.seconds > 0 ? set.seconds : set.reps != null ? set.reps * timing.repSeconds : null;
+  return { active, seconds: active == null ? null : active * (set.side === "per_side" ? 2 : 1) + (set.side === "per_side" ? timing.sideTransitionSeconds : 0) };
+}
+function restAfter(step, next, timing) {
+  if (!next) return 0;
+  return next.ei !== step.ei ? timing.exerciseRestSeconds + timing.exerciseTransitionSeconds : step.target.seconds > 0 ? timing.timedRestSeconds : timing.restSeconds;
+}
+function estimateWorkout(workout) {
+  let unknownSets = 0;
+  const exercises = workout.exercises.map((e3, ei2) => {
+    let seconds = 0;
+    e3.sets.forEach((s2, si2) => {
+      const t2 = timingFor(workout, e3, s2), d2 = setDuration(s2, t2);
+      if (d2.seconds == null) unknownSets++;
+      else seconds += d2.seconds;
+      const next = si2 + 1 < e3.sets.length ? { ei: ei2 } : workout.exercises.slice(ei2 + 1).some((e4) => e4.sets.length) ? { ei: ei2 + 1 } : null;
+      seconds += restAfter({ ei: ei2, target: s2 }, next, t2);
+    });
+    return { name: e3.name, seconds };
+  });
+  return { seconds: (workout.timing?.preparationSeconds ?? 0) + exercises.reduce((n2, e3) => n2 + e3.seconds, 0), unknownSets, exercises };
+}
+function estimateRemaining(session2, now) {
+  let seconds = 0, unknownSets = 0;
+  for (let i2 = session2.index; i2 < session2.queue.length; i2++) {
+    const step = session2.queue[i2], target = step.entry ?? step.target, t2 = { ...timingDefaults, ...step.libraryTiming, ...session2.timing, ...step.timing, ...target.timing };
+    let d2 = setDuration(target, t2);
+    if (d2.seconds == null) unknownSets++;
+    else {
+      let active = d2.seconds;
+      if (i2 === session2.index) {
+        const timer = session2.timer;
+        if (step.side === "right") active = d2.active;
+        if (timer?.kind === "exercise") active = Math.max(0, timer.running ? (timer.deadline - now) / 1e3 : timer.remaining) + (target.side === "per_side" && step.side !== "right" ? t2.sideTransitionSeconds + d2.active : 0);
+        if (timer && timer.kind !== "exercise") active += Math.max(0, timer.running ? (timer.deadline - now) / 1e3 : timer.remaining);
+      }
+      seconds += active;
+    }
+    seconds += restAfter(step, session2.queue[i2 + 1], t2);
+  }
+  return { seconds, unknownSets };
+}
+
+// apps/training-companion/rr/ui/upgrade.js
+var esc = (v2) => String(v2 ?? "").replace(/[&<>"']/g, (c2) => ({ "&": "&amp;", "<": "&lt;", ">": "&gt;", '"': "&quot;", "'": "&#39;" })[c2]);
+var minutes = (s2) => `${Math.ceil(s2 / 60)} min`;
+function estimateLabel(w2) {
+  const e3 = estimateWorkout(w2);
+  return `${minutes(e3.seconds)} estimated${e3.unknownSets ? " + unknown sets" : ""}`;
+}
+var bandLabels = ["Not specified", "Very light", "Light", "Medium", "Heavy", "Very heavy"];
+var select = (name, label, value, choices, attr = "") => `<label class="field">${label}<select ${attr} name="${name}">${choices.map(([k2, v2]) => `<option value="${k2}" ${String(value ?? "") === String(k2) ? "selected" : ""}>${esc(v2)}</option>`).join("")}</select></label>`;
+var input = (name, label, value, attr = "") => `<label class="field">${label}<input name="${name}" value="${esc(value)}" ${attr}></label>`;
+function timingFields(t2 = {}, attr = "data-timing", defaults = false) {
+  const labels = { repSeconds: "Seconds per rep", preparationSeconds: "Preparation", sideTransitionSeconds: "Between sides", restSeconds: "Between rep sets", timedRestSeconds: "Between timed sets", exerciseRestSeconds: "Between exercises: rest", exerciseTransitionSeconds: "Between exercises: transition" };
+  return `<div class="set-fields">${Object.entries(labels).map(([k2, label]) => input("", label, t2[k2] ?? (defaults ? timingDefaults[k2] : ""), `type="number" min="${k2 === "repSeconds" ? 0.1 : 0}" max="3600" step="any" ${attr}="${k2}" placeholder="Default"`)).join("")}</div>`;
+}
+function programmingFields(w2) {
+  return `<details class="settings"><summary>Organization, equipment & timing</summary><div class="set-fields">${select("reuse", "Use", w2.reuse ?? "reusable", [["reusable", "Reusable workout"], ["temporary", "Temporary workout"]])}${select("sessionKind", "Session", w2.sessionKind ?? "primary", [["primary", "Primary"], ["supplemental", "Optional / supplemental"]])}${input("collections", "Collections (comma separated)", (w2.collections ?? []).join(", "), 'maxlength="1600"')}${input("contextName", "Equipment location", w2.equipmentContext?.name, 'maxlength="160"')}${input("contextEquipment", "Available equipment (comma separated)", w2.equipmentContext?.equipment.join(", "), 'maxlength="8000"')}</div><p class="help">Temporary equipment does not change your home inventory. Timing values are seconds; blank uses defaults.</p>${timingFields(w2.timing)}</details>`;
+}
+function resistanceFields(s2) {
+  return `<div class="set-fields">${select("loadMeaning", "Resistance method", s2.loadMeaning ?? "unspecified", [["unspecified", "Not specified"], ["bodyweight", "Bodyweight"], ["per_hand", "Dumbbells per hand"], ["total", "Total weight"], ["assistance", "Assistance"], ["band", "Resistance band"]])}${select("bandLevel", "Band resistance", s2.bandLevel, bandLabels.map((label, i2) => [i2 || "", label]))}${input("bandId", "Band / type (optional)", s2.bandId, 'maxlength="160"')}</div><p class="help">Band levels are subjective and do not represent a dumbbell weight.</p>`;
+}
+function routinePage(routines2, workouts2, editId) {
+  const edit = routines2.find((r2) => r2.id === editId);
+  const plans = workouts2.filter((w2) => w2.status === "planned" && w2.reuse !== "temporary" && w2.sessionKind !== "supplemental");
+  return `<div class="narrow"><a href="#workouts">\u2190 Workouts</a><h1>Routines</h1><p>Choose a routine to see its next workout. Optional and temporary sessions leave the rotation unchanged.</p>${routines2.map((r2) => `<section class="card detail-exercise"><h2>${esc(r2.name)}</h2><ol>${r2.workoutIds.map((id) => `<li>${esc(workouts2.find((w2) => w2.id === id)?.title ?? "Unavailable workout")}</li>`).join("")}</ol><button data-action="routine-next" data-id="${r2.id}">Next workout</button><button class="secondary" data-action="routine-edit" data-id="${r2.id}">Edit order</button></section>`).join("")}<form id="routine-form"><h2 id="routine-heading">Create routine</h2><input type="hidden" name="id" value="${edit?.id ?? ""}"><input type="hidden" name="revision" value="${edit?.revision ?? ""}">${input("name", "Routine name", edit?.name ?? "", 'required maxlength="160"')}<p class="help">Give each included workout a distinct order number. Leave others blank.</p>${plans.map((w2) => input(w2.id, w2.title, edit?.workoutIds.includes(w2.id) ? edit.workoutIds.indexOf(w2.id) + 1 : "", 'type="number" min="1" max="100" step="1" data-routine-order')).join("")}<button type="submit">Save routine</button></form></div>`;
+}
+function analyticsPage(a2) {
+  return `<div class="narrow"><a href="#workouts">\u2190 Workouts</a><h1>Training analytics</h1><form id="analytics-form" class="form-row">${input("from", "From", a2?.from ?? "2026-01-01", 'type="date" required')}${input("to", "Through", a2?.to ?? (/* @__PURE__ */ new Date()).toISOString().slice(0, 10), 'type="date" required')}<button type="submit">Calculate</button></form>${a2 ? `<p>${a2.completedSessions} sessions \xB7 ${a2.trainingDays} training days \xB7 ${minutes(a2.actualDurationSeconds)} recorded time</p><p class="help">${a2.durationUnknownSessions} sessions have unknown duration. ${a2.unclassifiedSets} sets lack muscle classification.</p><h2>Muscle volume</h2><div class="table-scroll"><table><thead><tr><th>Muscle</th><th>Raw sets</th><th>Set equivalents</th><th>Last 7 days</th></tr></thead><tbody>${Object.entries(a2.muscles).map(([k2, v2]) => `<tr><td>${esc(k2.replaceAll("_", " "))}</td><td>${v2.rawSets}</td><td>${v2.setEquivalents}</td><td>${a2.rollingSevenDays.muscles[k2]?.setEquivalents ?? 0}</td></tr>`).join("")}</tbody></table></div><details><summary>Weekly history</summary>${Object.entries(a2.weeks).map(([date, w2]) => `<p>${date}: ${w2.sessions} sessions \xB7 ${Object.entries(w2.muscles).map(([k2, v2]) => esc(k2) + ": " + v2.setEquivalents).join(" \xB7 ")}</p>`).join("")}</details><h2>Exercise progression</h2>${a2.progression.map((p2) => `<details><summary>${esc(p2.name)} \xB7 ${p2.frequency} sessions \xB7 mean RIR ${p2.meanRepsInReserve == null ? "unknown" : p2.meanRepsInReserve.toFixed(1)}</summary>${p2.sets.map((s2) => `<p>${s2.date}: ${s2.reps ?? "?"} reps \xB7 ${s2.load ?? "?"} ${esc(s2.unit)} \xB7 ${s2.seconds ?? "?"} sec${s2.bandLevel ? " \xB7 band " + bandLabels[s2.bandLevel] : ""}${s2.prescription ? ` \xB7 prescribed ${s2.prescription.reps ?? "?"} reps / ${s2.prescription.load ?? "?"} ${esc(s2.prescription.unit)}` : ""}</p>`).join("")}</details>`).join("")}<p class="help">${esc(a2.methodology)}</p>` : ""}</div>`;
+}
+
+// apps/training-companion/rr/ui/feedback.js
+var escape2 = (v2) => String(v2 ?? "").replace(/[&<>"']/g, (c2) => ({ "&": "&amp;", "<": "&lt;", ">": "&gt;", '"': "&quot;", "'": "&#39;" })[c2]);
 var rirLabels = ["Muscular failure", "One rep remaining", "Two reps remaining", "Three reps remaining", "Four reps remaining", "Five or more reps remaining"];
 var difficultyLabels = ["Very easy", "Easy", "Appropriately challenging", "Very challenging", "Unable to complete as prescribed"];
 function scale(label, value, path, min, max, labels = []) {
-  return `<fieldset class="feedback-scale"><legend>${escape(label)} <small>optional</small></legend><div class="rating-options">${Array.from({ length: max - min + 1 }, (_2, i2) => i2 + min).map((n2) => `<label title="${escape(labels[n2 - min] ?? String(n2))}"><input type="radio" name="fb-${path}" data-feedback="${path}" data-number="true" value="${n2}" ${value === n2 ? "checked" : ""}><span>${n2 === 5 && label.includes("RIR") ? "5+" : n2}</span><span class="sr-only">${escape(labels[n2 - min] ?? "")}</span></label>`).join("")}<label><input type="radio" name="fb-${path}" data-feedback="${path}" data-number="true" value="" ${value == null ? "checked" : ""}><span>\u2014</span><span class="sr-only">Not reported</span></label></div>${labels.length ? `<p class="help">${labels.map((text2, i2) => `${i2 + min}${label.includes("RIR") && i2 + min === 5 ? "+" : ""}: ${escape(text2)}`).join(" \xB7 ")}</p>` : ""}</fieldset>`;
+  return `<fieldset class="feedback-scale"><legend>${escape2(label)} <small>optional</small></legend><div class="rating-options">${Array.from({ length: max - min + 1 }, (_2, i2) => i2 + min).map((n2) => `<label title="${escape2(labels[n2 - min] ?? String(n2))}"><input type="radio" name="fb-${path}" data-feedback="${path}" data-number="true" value="${n2}" ${value === n2 ? "checked" : ""}><span>${n2 === 5 && label.includes("RIR") ? "5+" : n2}</span><span class="sr-only">${escape2(labels[n2 - min] ?? "")}</span></label>`).join("")}<label><input type="radio" name="fb-${path}" data-feedback="${path}" data-number="true" value="" ${value == null ? "checked" : ""}><span>\u2014</span><span class="sr-only">Not reported</span></label></div>${labels.length ? `<p class="help">${labels.map((text2, i2) => `${i2 + min}${label.includes("RIR") && i2 + min === 5 ? "+" : ""}: ${escape2(text2)}`).join(" \xB7 ")}</p>` : ""}</fieldset>`;
 }
-var text = (label, value, path, max = 3e3) => `<label class="field">${escape(label)} \xB7 optional<textarea data-feedback="${path}" maxlength="${max}" rows="2">${escape(value)}</textarea></label>`;
+var text = (label, value, path, max = 3e3) => `<label class="field">${escape2(label)} \xB7 optional<textarea data-feedback="${path}" maxlength="${max}" rows="2">${escape2(value)}</textarea></label>`;
 var rirHelp = '<details class="help"><summary>What is RIR?</summary>Reps in reserve: how many more repetitions you could have performed before muscular failure. 0 means none; 5+ means five or more (stored as 5). Leave blank if unknown or unsuitable, such as mobility or a timed exercise.</details>';
 function setFields(set = {}, path) {
   return `${scale("Actual RIR", set.repsInReserve, path + ".repsInReserve", 0, 5, rirLabels)}${rirHelp}${text("Set notes", set.notes, path + ".notes")}`;
@@ -20,7 +199,7 @@ function workoutFields(value = {}, path) {
 }
 function recoveryFields(value = {}, path) {
   value ??= {};
-  return `${scale("Muscle soreness (0 none \xB7 10 most)", value.muscleSoreness, path + ".muscleSoreness", 0, 10)}${text("Soreness location", value.location, path + ".location", 160)}${text("Recovery notes", value.notes, path + ".notes")}<label class="field">Recovery observation date \xB7 optional<input type="date" data-feedback="${path}.date" value="${escape(value.date)}"></label>`;
+  return `${scale("Muscle soreness (0 none \xB7 10 most)", value.muscleSoreness, path + ".muscleSoreness", 0, 10)}${text("Soreness location", value.location, path + ".location", 160)}${text("Recovery notes", value.notes, path + ".notes")}<label class="field">Recovery observation date \xB7 optional<input type="date" data-feedback="${path}.date" value="${escape2(value.date)}"></label>`;
 }
 function summary(value) {
   if (!value) return "";
@@ -28,7 +207,7 @@ function summary(value) {
   return Object.entries(value).filter(([k2, v2]) => names[k2] && v2 != null && v2 !== "").map(([k2, v2]) => `${names[k2]}: ${k2 === "repsInReserve" && v2 === 5 ? "5+" : v2}`).join(" \xB7 ");
 }
 function feedbackSummary(w2) {
-  return `<section class="card detail-exercise"><h3>Reported feedback</h3><p class="text-note">${escape(summary(w2.feedback) || "No workout ratings reported.")}</p><p class="text-note">${escape(summary(w2.recoveryFeedback) || "No recovery feedback reported.")}</p>${w2.exercises.map((e3) => `<h4>${escape(e3.name)}</h4><p class="text-note">${escape(summary(e3.feedback) || "No exercise feedback reported.")}</p>${e3.sets.map((s2, i2) => `<p class="text-note help">Set ${i2 + 1}: ${escape(summary({ repsInReserve: s2.repsInReserve, notes: s2.notes }) || "No set feedback reported.")}${s2.prescription ? `<br>Prescribed: ${escape(prescriptionText(s2.prescription))}` : ""}</p>`).join("")}`).join("")}</section>`;
+  return `<section class="card detail-exercise"><h3>Reported feedback</h3><p class="text-note">${escape2(summary(w2.feedback) || "No workout ratings reported.")}</p><p class="text-note">${escape2(summary(w2.recoveryFeedback) || "No recovery feedback reported.")}</p>${w2.exercises.map((e3) => `<h4>${escape2(e3.name)}</h4><p class="text-note">${escape2(summary(e3.feedback) || "No exercise feedback reported.")}</p>${e3.sets.map((s2, i2) => `<p class="text-note help">Set ${i2 + 1}: ${escape2(summary({ repsInReserve: s2.repsInReserve, notes: s2.notes }) || "No set feedback reported.")}${s2.prescription ? `<br>Prescribed: ${escape2(prescriptionText(s2.prescription))}` : ""}</p>`).join("")}`).join("")}</section>`;
 }
 function prescriptionText(s2) {
   return [s2.reps != null ? `${s2.reps} reps` : null, s2.seconds != null ? `${s2.seconds}s` : null, s2.load != null ? `${s2.load} ${s2.unit} (${s2.loadMeaning})` : null, s2.targetRepsInReserve != null ? `target RIR ${s2.targetRepsInReserve === 5 ? "5+" : s2.targetRepsInReserve}` : null].filter(Boolean).join(" \xB7 ") || "Not specified";
@@ -38,16 +217,16 @@ function sessionFeedback(session2) {
   if (!done.length) return "";
   const last = done.at(-1);
   const lastExercise = done.filter((s2) => s2.ei === last.ei);
-  return `<details class="card feedback-panel" ${session2.queue[session2.index]?.ei !== last.ei ? "open" : ""}><summary>Quick feedback \xB7 ${escape(last.name)} (optional)</summary><p class="help">Keep moving, or add this now. You can also enter it at review or later.</p>${lastExercise.map((s2) => `<details><summary>Set ${s2.si + 1} feedback</summary>${setFields(s2.actual, `session.queue.${s2.qi}.actual`)}</details>`).join("")}${exerciseFields(session2.exerciseFeedback?.[last.ei], `session.exerciseFeedback.${last.ei}`)}</details>`;
+  return `<details class="card feedback-panel" ><summary>Quick feedback \xB7 ${escape2(last.name)} (optional)</summary><p class="help">Keep moving, or add this now. You can also enter it at review or later.</p>${lastExercise.map((s2) => `<details><summary>Set ${s2.si + 1} feedback</summary>${setFields(s2.actual, `session.queue.${s2.qi}.actual`)}</details>`).join("")}${exerciseFields(session2.exerciseFeedback?.[last.ei], `session.exerciseFeedback.${last.ei}`)}</details>`;
 }
 function sessionReview(session2) {
   const indices = [...new Set(session2.queue.filter((s2) => s2.actual).map((s2) => s2.ei))];
-  return `<details class="feedback-panel"><summary>Workout ratings \xB7 optional</summary>${workoutFields(session2.feedback, "session.feedback")}</details>${indices.map((ei2) => `<details class="feedback-panel"><summary>${escape(session2.queue.find((s2) => s2.ei === ei2).name)} \xB7 feedback</summary>${exerciseFields(session2.exerciseFeedback?.[ei2], `session.exerciseFeedback.${ei2}`)}${session2.queue.map((s2, i2) => s2.ei === ei2 && s2.actual ? `<details><summary>Set ${s2.si + 1} feedback</summary>${setFields(s2.actual, `session.queue.${i2}.actual`)}</details>` : "").join("")}</details>`).join("")}`;
+  return `<details class="feedback-panel"><summary>Workout ratings \xB7 optional</summary>${workoutFields(session2.feedback, "session.feedback")}</details>${indices.map((ei2) => `<details class="feedback-panel"><summary>${escape2(session2.queue.find((s2) => s2.ei === ei2).name)} \xB7 feedback</summary>${exerciseFields(session2.exerciseFeedback?.[ei2], `session.exerciseFeedback.${ei2}`)}${session2.queue.map((s2, i2) => s2.ei === ei2 && s2.actual ? `<details><summary>Set ${s2.si + 1} feedback</summary>${setFields(s2.actual, `session.queue.${i2}.actual`)}</details>` : "").join("")}</details>`).join("")}`;
 }
 function editor(draft) {
   if (!draft) return "<p>No feedback draft open.</p>";
   const w2 = draft.workout;
-  return `<div class="narrow"><a href="#workout/${w2.id}">\u2190 Back to session</a><h1>How did it feel?</h1><p>${escape(w2.title)}</p><p class="help">All feedback is optional. Actual performance stays unchanged. Your draft is saved on this device.</p><form id="feedback-form"><fieldset ${draft.pending || draft.conflict ? "disabled" : ""}>${workoutFields(w2.feedback, "saved.feedback")}${text("Overall notes", w2.notes, "saved.notes")}<details open><summary>Recovery \xB7 add now or later</summary>${recoveryFields(w2.recoveryFeedback, "saved.recoveryFeedback")}</details>${w2.exercises.map((e3, i2) => `<details class="feedback-panel"><summary>${escape(e3.name)}</summary>${exerciseFields(e3.feedback, `saved.exercises.${i2}.feedback`)}${e3.sets.map((s2, j2) => `<details><summary>Set ${j2 + 1}</summary>${setFields(s2, `saved.exercises.${i2}.sets.${j2}`)}</details>`).join("")}</details>`).join("")}</fieldset>${draft.conflict ? '<p role="alert">This session changed elsewhere. Your draft is retained. Reload the latest record before re-entering your feedback.</p><button type="button" data-action="reload-feedback">Discard feedback draft & reload latest</button>' : `<button type="submit">${draft.pending ? "Retry feedback save" : "Save feedback"}</button>`}</form></div>`;
+  return `<div class="narrow"><a href="#workout/${w2.id}">\u2190 Back to session</a><h1>How did it feel?</h1><p>${escape2(w2.title)}</p><p class="help">All feedback is optional. Actual performance stays unchanged. Your draft is saved on this device.</p><form id="feedback-form"><fieldset ${draft.pending || draft.conflict ? "disabled" : ""}>${workoutFields(w2.feedback, "saved.feedback")}${text("Overall notes", w2.notes, "saved.notes")}<details open><summary>Recovery \xB7 add now or later</summary>${recoveryFields(w2.recoveryFeedback, "saved.recoveryFeedback")}</details>${w2.exercises.map((e3, i2) => `<details class="feedback-panel"><summary>${escape2(e3.name)}</summary>${exerciseFields(e3.feedback, `saved.exercises.${i2}.feedback`)}${e3.sets.map((s2, j2) => `<details><summary>Set ${j2 + 1}</summary>${setFields(s2, `saved.exercises.${i2}.sets.${j2}`)}</details>`).join("")}</details>`).join("")}</fieldset>${draft.conflict ? '<p role="alert">This session changed elsewhere. Your draft is retained. Reload the latest record before re-entering your feedback.</p><button type="button" data-action="reload-feedback">Discard feedback draft & reload latest</button>' : `<button type="submit">${draft.pending ? "Retry feedback save" : "Save feedback"}</button>`}</form></div>`;
 }
 function setPath(root, path, value) {
   const parts = path.split(".");
@@ -76,6 +255,7 @@ function feedbackDiff(before, after) {
 }
 function asPlan(workout) {
   const w2 = structuredClone(workout);
+  for (const k2 of ["startedAt", "actualDurationSeconds", "estimatedDurationSeconds", "sourceWorkoutId", "parentWorkoutId", "templateId"]) delete w2[k2];
   delete w2.feedback;
   delete w2.recoveryFeedback;
   w2.notes = "";
@@ -87,19 +267,24 @@ function asPlan(workout) {
       delete plan.repsInReserve;
       delete plan.notes;
       delete plan.prescription;
+      delete plan.sideResults;
       return plan;
     });
   }
   return w2;
 }
 
-// integrations/training-companion/ui/library.js
-function createLibrary({ app: app2, rpc: rpc2, escape: escape3, toast: toast2, navigate: navigate2, render: render2, persist: persist2, addToWorkout }) {
+// apps/training-companion/rr/ui/muscles.js
+var muscleIds = ["glutes", "quadriceps", "hamstrings", "calves", "chest", "lats", "upper_back", "shoulders", "biceps", "triceps", "abdominals", "obliques", "spinal_erectors", "hip_flexors", "adductors", "abductors", "forearms"];
+
+// apps/training-companion/rr/ui/library.js
+function createLibrary({ app: app2, rpc: rpc2, escape: escape4, toast: toast2, navigate: navigate2, render: render2, persist: persist2, addToWorkout }) {
+  let uploadIntent = null;
   let rows = [], total = 0, nextOffset = null, query = "", offset = 0, current = null, draft = null, intent = null, busy2 = false, error2 = "", loaded = false, conflict = false;
   const blank = () => ({ name: "", aliases: [], equipment: [], muscles: [], instructions: "", variations: [], images: [] });
-  const guidance = (e3) => e3 ? `<div class="exercise-guidance">${e3.instructions ? `<p class="text-note">${escape3(e3.instructions)}</p>` : ""}${e3.equipment?.length ? `<p><strong>Equipment:</strong> ${escape3(e3.equipment.join(", "))}</p>` : ""}${e3.muscles?.length ? `<p><strong>Muscles:</strong> ${escape3(e3.muscles.join(", "))}</p>` : ""}${e3.variations?.length ? `<p><strong>Variations:</strong> ${escape3(e3.variations.join(", "))}</p>` : ""}<div class="exercise-images">${(e3.images ?? []).map((image) => `<figure><img src="${escape3(image.dataUrl)}" alt="${escape3(image.caption)}" loading="lazy"><figcaption>${escape3(image.caption)}${image.source ? `<small>${escape3(image.source)}</small>` : ""}</figcaption></figure>`).join("")}</div></div>` : "";
+  const guidance = (e3) => e3 ? `<div class="exercise-guidance">${e3.instructions ? `<p class="text-note">${escape4(e3.instructions)}</p>` : ""}${e3.equipment?.length ? `<p><strong>Equipment:</strong> ${escape4(e3.equipment.join(", "))}</p>` : ""}${e3.muscles?.length ? `<p><strong>Muscles:</strong> ${escape4(e3.muscles.join(", "))}</p>` : ""}${e3.variations?.length ? `<p><strong>Variations:</strong> ${escape4(e3.variations.join(", "))}</p>` : ""}<div class="exercise-images">${(e3.images ?? []).map(imageFigure).join("")}</div></div>` : "";
   const button = (action, label, id = "") => `<button type="button" class="secondary small" data-library-action="${action}" data-id="${id}">${label}</button>`;
-  const field = (key, label, value, multiline = false) => `<label class="field">${label}${multiline ? `<textarea name="${key}" maxlength="6000" rows="5">${escape3(value)}</textarea>` : `<input name="${key}" value="${escape3(value)}" ${key === "name" ? 'required maxlength="160"' : 'maxlength="3000"'}>`}</label>`;
+  const field = (key, label, value, multiline = false) => `<label class="field">${label}${multiline ? `<textarea name="${key}" maxlength="6000" rows="5">${escape4(value)}</textarea>` : `<input name="${key}" value="${escape4(value)}" ${key === "name" ? 'required maxlength="160"' : 'maxlength="3000"'}>`}</label>`;
   async function search() {
     const result = await rpc2("search_exercises", { query, offset, limit: 25 });
     rows = result.exercises;
@@ -108,9 +293,9 @@ function createLibrary({ app: app2, rpc: rpc2, escape: escape3, toast: toast2, n
     loaded = true;
   }
   function page(route) {
-    if (route === "library/edit" && draft) return `<div class="narrow"><a class="back" href="#library">\u2190 Exercise library</a><div class="page-heading"><h1>${draft.id ? "Edit exercise" : "Add an exercise"}</h1></div><p class="help">Reusable guidance for your private library. Put workout-specific coaching in your plan.</p><form id="library-editor"><fieldset ${busy2 || intent ? "disabled" : ""}>${field("name", "Exercise name", draft.name)}${field("aliases", "Other names (comma separated)", draft.aliases.join(", "))}${field("equipment", "Equipment (comma separated)", draft.equipment.join(", "))}${field("muscles", "Muscles (comma separated)", draft.muscles.join(", "))}${field("instructions", "Form and instructions", draft.instructions, true)}${field("variations", "Variations (comma separated)", draft.variations.join(", "))}<h2>Instructional images</h2><p class="help">Up to four small images. Uploads are resized for this preview; keep your originals. Add a caption explaining what to look for.</p>${draft.images.map((image, i2) => `<section class="card"><img class="image-thumb" src="${escape3(image.dataUrl)}" alt="${escape3(image.caption)}"><label class="field">Caption<input data-image="${i2}" data-key="caption" value="${escape3(image.caption)}" required maxlength="500"></label><label class="field">Source or credit<input data-image="${i2}" data-key="source" value="${escape3(image.source)}" maxlength="500"></label>${button("remove-image", "Remove image", String(i2))}</section>`).join("")}<label class="field">Add an image<input id="library-image" type="file" accept="image/png,image/jpeg,image/webp" ${draft.images.length >= 4 ? "disabled" : ""}></label></fieldset>${error2 ? `<p class="inline-error" role="alert">${escape3(error2)}</p>` : ""}${conflict ? `<p class="notice">This exercise changed elsewhere. Your draft is kept. Copy any edits you want to keep before reloading.</p>${button("reload", "Discard edits and load latest", draft.id)}` : ""}<div class="actions"><button type="submit" ${busy2 || conflict ? "disabled" : ""}>${busy2 ? "Saving\u2026" : intent ? "Retry same save" : "Save exercise"}</button>${button("discard", "Discard library draft")}</div>${intent ? '<p class="help">An uncertain save is retained. Retry before changing the draft.</p>' : ""}</form></div>`;
-    if (route.startsWith("library/") && current && route === "library/" + current.id) return `<div class="narrow"><a class="back" href="#library">\u2190 Exercise library</a><div class="page-heading"><div><div class="eyebrow">Private exercise \xB7 revision ${current.revision}</div><h1>${escape3(current.name)}</h1><p>${escape3(current.aliases.join(" \xB7 "))}</p></div></div><div class="actions">${button("use", "Add to workout", current.id)}${button("edit", "Edit guidance", current.id)}</div>${guidance(current)}<p class="save-status">Changes here apply to future selections. Saved workouts keep their existing guidance.</p></div>`;
-    return `<div class="page-heading"><div><div class="eyebrow">Your movement collection</div><h1>Exercise library</h1><p>Build once. Reuse and refine as you train.</p></div>${button("new", "\uFF0B New exercise")}</div>${draft ? `<div class="notice">An exercise draft is waiting. ${button("resume", "Continue editing")}</div>` : ""}<form id="library-search" class="actions"><label class="field">Search names, equipment or muscles<input name="query" value="${escape3(query)}" maxlength="160" placeholder="e.g. dumbbell or legs"></label><button type="submit" ${busy2 ? "disabled" : ""}>Search</button>${button("refresh", "Refresh")}</form>${error2 ? `<p class="inline-error" role="alert">${escape3(error2)}</p>` : ""}<p class="help">${loaded ? `${total} matching ${total === 1 ? "exercise" : "exercises"} \xB7 private to your account` : "Open search to load your library."}</p><div class="plan-list">${rows.map((e3) => `<article class="workout-card"><div class="eyebrow">${escape3(e3.equipment.join(" \xB7 ") || "Equipment not specified")}</div><h3>${escape3(e3.name)}</h3><p>${escape3(e3.muscles.join(" \xB7 ") || "Muscles not specified")}</p><div class="actions">${button("view", "View guidance", e3.id)}${button("use", "Add to workout", e3.id)}</div></article>`).join("") || '<div class="empty">No matching exercises yet. Add one here or ask your connected assistant to create it.</div>'}</div><div class="actions">${offset ? button("previous", "\u2190 Previous") : ""}${nextOffset !== null ? button("next", "Next \u2192") : ""}</div>`;
+    if (route === "library/edit" && draft) return `<div class="narrow"><a class="back" href="#library">\u2190 Exercise library</a><div class="page-heading"><h1>${draft.id ? "Edit exercise" : "Add an exercise"}</h1></div><p class="help">Reusable guidance for your private library. Put workout-specific coaching in your plan.</p><form id="library-editor"><fieldset ${busy2 || intent ? "disabled" : ""}>${field("name", "Exercise name", draft.name)}${field("aliases", "Other names (comma separated)", draft.aliases.join(", "))}${field("equipment", "Equipment (comma separated)", draft.equipment.join(", "))}${field("muscles", "Muscles (comma separated)", draft.muscles.join(", "))}${classification(draft)}${field("instructions", "Form and instructions", draft.instructions, true)}${field("variations", "Variations (comma separated)", draft.variations.join(", "))}<h2>Instructional images</h2><p class="help">Up to four references. Originals stay at full resolution (up to 3 MB / 20 MP); thumbnails load separately. Add a caption explaining what to look for.</p>${draft.images.map((image, i2) => `<section class="card">${imageFigure(image)}<label class="field">Caption<input data-image="${i2}" data-key="caption" value="${escape4(image.caption)}" required maxlength="500"></label><label class="field">Source or credit<input data-image="${i2}" data-key="source" value="${escape4(image.source)}" maxlength="500"></label>${button("remove-image", "Remove image", String(i2))}</section>`).join("")}${uploadIntent ? button("retry-image", "Retry image upload") : ""}<label class="field">Add an image<input id="library-image" type="file" accept="image/png,image/jpeg,image/webp" ${draft.images.length >= 4 || uploadIntent ? "disabled" : ""}></label></fieldset>${error2 ? `<p class="inline-error" role="alert">${escape4(error2)}</p>` : ""}${conflict ? `<p class="notice">This exercise changed elsewhere. Your draft is kept. Copy any edits you want to keep before reloading.</p>${button("reload", "Discard edits and load latest", draft.id)}` : ""}<div class="actions"><button type="submit" ${busy2 || conflict ? "disabled" : ""}>${busy2 ? "Saving\u2026" : intent ? "Retry same save" : "Save exercise"}</button>${button("discard", "Discard library draft")}</div>${intent ? '<p class="help">An uncertain save is retained. Retry before changing the draft.</p>' : ""}</form></div>`;
+    if (route.startsWith("library/") && current && route === "library/" + current.id) return `<div class="narrow"><a class="back" href="#library">\u2190 Exercise library</a><div class="page-heading"><div><div class="eyebrow">Private exercise \xB7 revision ${current.revision}</div><h1>${escape4(current.name)}</h1><p>${escape4(current.aliases.join(" \xB7 "))}</p></div></div><div class="actions">${button("use", "Add to workout", current.id)}${button("edit", "Edit guidance", current.id)}</div>${guidance(current)}<p class="save-status">Changes here apply to future selections. Saved workouts keep their existing guidance.</p></div>`;
+    return `<div class="page-heading"><div><div class="eyebrow">Your movement collection</div><h1>Exercise library</h1><p>Build once. Reuse and refine as you train.</p></div>${button("new", "\uFF0B New exercise")}</div>${draft ? `<div class="notice">An exercise draft is waiting. ${button("resume", "Continue editing")}</div>` : ""}<form id="library-search" class="actions"><label class="field">Search names, equipment or muscles<input name="query" value="${escape4(query)}" maxlength="160" placeholder="e.g. dumbbell or legs"></label><button type="submit" ${busy2 ? "disabled" : ""}>Search</button>${button("refresh", "Refresh")}</form>${error2 ? `<p class="inline-error" role="alert">${escape4(error2)}</p>` : ""}<p class="help">${loaded ? `${total} matching ${total === 1 ? "exercise" : "exercises"} \xB7 private to your account` : "Open search to load your library."}</p><div class="plan-list">${rows.map((e3) => `<article class="workout-card"><div class="eyebrow">${escape4(e3.equipment.join(" \xB7 ") || "Equipment not specified")}</div><h3>${escape4(e3.name)}</h3><p>${escape4(e3.muscles.join(" \xB7 ") || "Muscles not specified")}</p><div class="actions">${button("view", "View guidance", e3.id)}${button("use", "Add to workout", e3.id)}</div></article>`).join("") || '<div class="empty">No matching exercises yet. Add one here or ask your connected assistant to create it.</div>'}</div><div class="actions">${offset ? button("previous", "\u2190 Previous") : ""}${nextOffset !== null ? button("next", "Next \u2192") : ""}</div>`;
   }
   async function hydrate(route) {
     if (!route.startsWith("library")) return;
@@ -147,40 +332,50 @@ function createLibrary({ app: app2, rpc: rpc2, escape: escape3, toast: toast2, n
     persist2();
     navigate2("library/edit");
   }
+  function classification(e3) {
+    return `<details><summary>Timing & muscle volume classification</summary><label class="field">Activity type<select name="activityType"><option value="">Unknown</option>${["resistance", "mobility", "warmup", "aerobic"].map((v2) => `<option ${e3.activityType === v2 ? "selected" : ""}>${v2}</option>`).join("")}</select></label>${["primary", "secondary"].map((role) => `<label class="field">${role} muscles<select name="${role}" multiple size="5">${muscleIds.map((id) => `<option value="${id}" ${e3.muscleGroups?.some((m2) => m2.id === id && m2.role === role) ? "selected" : ""}>${id.replaceAll("_", " ")}</option>`).join("")}</select></label>`).join("")}<p class="help">Primary = 1 set equivalent; secondary = 0.5. Only resistance activity contributes. Hold Ctrl to select multiple muscles on desktop.</p>${timingFields(e3.timing, "data-library-timing")}</details>`;
+  }
   function capture(form) {
+    if (form.elements.activityType.value) draft.activityType = form.elements.activityType.value;
+    else delete draft.activityType;
+    draft.muscleGroups = ["primary", "secondary"].flatMap((role) => [...form.elements[role].selectedOptions].map((o2) => ({ id: o2.value, role, ...draft.muscleGroups?.find((m2) => m2.id === o2.value && m2.role === role)?.weight !== void 0 ? { weight: draft.muscleGroups.find((m2) => m2.id === o2.value && m2.role === role).weight } : {} })));
     for (const key of ["name", "instructions"]) draft[key] = form.elements[key].value;
     for (const key of ["aliases", "equipment", "muscles", "variations"]) draft[key] = form.elements[key].value.split(",").map((x2) => x2.trim()).filter(Boolean);
   }
   app2.addEventListener("input", (event) => {
     if (event.target.closest("#library-editor") && draft && !intent && !busy2) {
-      if (event.target.dataset.image !== void 0) draft.images[Number(event.target.dataset.image)][event.target.dataset.key] = event.target.value;
+      if (event.target.dataset.libraryTiming) {
+        draft.timing ??= {};
+        const k2 = event.target.dataset.libraryTiming;
+        if (event.target.value === "") delete draft.timing[k2];
+        else draft.timing[k2] = Number(event.target.value);
+      } else if (event.target.dataset.image !== void 0) draft.images[Number(event.target.dataset.image)][event.target.dataset.key] = event.target.value;
       else capture(event.target.form);
       persist2();
     }
   });
+  async function uploadImage() {
+    try {
+      const receipt = await rpc2("create_exercise_image", uploadIntent);
+      draft.images.push({ imageId: receipt.imageId, caption: "", source: "" });
+      uploadIntent = null;
+      persist2();
+    } catch (e3) {
+      if (e3.status === 400 || e3.status === 413) uploadIntent = null;
+      persist2();
+      throw e3;
+    }
+  }
   app2.addEventListener("change", async (event) => {
-    if (event.target.id !== "library-image" || busy2 || intent) return;
+    if (event.target.id !== "library-image" || busy2 || intent || uploadIntent) return;
     const file = event.target.files[0];
     if (!file) return;
     busy2 = true;
     render2();
     try {
-      if (file.size > 12e6 || !["image/png", "image/jpeg", "image/webp"].includes(file.type)) throw Error("Choose a PNG, JPEG or WebP smaller than 12 MB.");
-      const bitmap = await createImageBitmap(file);
-      const canvas = document.createElement("canvas");
-      const scale2 = Math.min(1, 640 / Math.max(bitmap.width, bitmap.height));
-      canvas.width = Math.max(1, Math.round(bitmap.width * scale2));
-      canvas.height = Math.max(1, Math.round(bitmap.height * scale2));
-      canvas.getContext("2d").drawImage(bitmap, 0, 0, canvas.width, canvas.height);
-      bitmap.close();
-      let dataUrl;
-      for (const quality of [0.8, 0.6, 0.4, 0.2]) {
-        dataUrl = canvas.toDataURL("image/webp", quality);
-        if (dataUrl.length <= 24e3) break;
-      }
-      if (dataUrl.length > 24e3) throw Error("That image is too detailed for the preview limit. Choose a smaller illustration.");
-      draft.images.push({ dataUrl, caption: "", source: "" });
+      uploadIntent = await prepareUpload(file);
       persist2();
+      await uploadImage();
     } catch (e3) {
       error2 = e3.message;
     } finally {
@@ -195,9 +390,12 @@ function createLibrary({ app: app2, rpc: rpc2, escape: escape3, toast: toast2, n
     error2 = "";
     busy2 = true;
     try {
-      if (action === "new") await makeDraft();
+      if (action === "retry-image") {
+        await uploadImage();
+      } else if (action === "new") await makeDraft();
       else if (action === "resume") navigate2("library/edit");
       else if (action === "discard") {
+        if (uploadIntent) throw Error("Retry the pending image upload first.");
         if (intent) throw Error("Retry the pending save before discarding its draft.");
         draft = null;
         conflict = false;
@@ -243,6 +441,7 @@ function createLibrary({ app: app2, rpc: rpc2, escape: escape3, toast: toast2, n
         offset = 0;
         await search();
       } else {
+        if (uploadIntent) throw Error("Retry the pending image upload first.");
         if (!intent) {
           capture(form);
           const { id, revision, updatedAt, ...exercise } = draft;
@@ -273,10 +472,12 @@ function createLibrary({ app: app2, rpc: rpc2, escape: escape3, toast: toast2, n
       render2();
     }
   });
-  return { page, guidance, open, hydrate, makeDraft, serialize: () => ({ draft, intent }), restore: (value) => {
+  return { page, guidance, open, hydrate, makeDraft, serialize: () => ({ draft, intent, uploadIntent }), restore: (value) => {
+    uploadIntent = value?.uploadIntent ?? null;
     draft = value?.draft ?? null;
     intent = value?.intent ?? null;
   }, clear: () => {
+    uploadIntent = null;
     error2 = "";
     conflict = false;
     rows = [];
@@ -291,16 +492,53 @@ function createLibrary({ app: app2, rpc: rpc2, escape: escape3, toast: toast2, n
   }, isBusy: () => busy2 };
 }
 
-// integrations/training-companion/ui/session.js
+// apps/training-companion/rr/ui/session.js
 var clone = (v2) => JSON.parse(JSON.stringify(v2));
-function createSession(workout, date) {
-  const queue = workout.exercises.flatMap((exercise, ei2) => exercise.sets.map((set, si2) => ({ ei: ei2, si: si2, name: exercise.name, definition: clone(Object.fromEntries(Object.entries(exercise).filter(([k2]) => k2 !== "sets"))), target: clone(set), actual: null, skipped: false })));
+function createSession(workout, date, now = Date.now()) {
+  const queue = workout.exercises.flatMap((exercise, ei2) => exercise.sets.map((set, si2) => ({ ei: ei2, si: si2, name: exercise.name, definition: clone(Object.fromEntries(Object.entries(exercise).filter(([k2]) => k2 !== "sets"))), target: clone(set), libraryTiming: clone(exercise.guidance?.timing ?? {}), timing: clone(exercise.timing ?? {}), actual: null, skipped: false, side: set.side === "per_side" ? "left" : set.side })));
   if (!queue.length) throw Error("Add at least one set before starting.");
-  return { exerciseFeedback: {}, feedback: {}, title: workout.title, date, notes: "", queue, index: 0, timer: null, restSeconds: 60, timedRestSeconds: 0, autoAdvance: true, sound: true, keepAwake: true, startedAt: (/* @__PURE__ */ new Date()).toISOString(), operationId: crypto.randomUUID(), pending: null };
+  const s2 = {
+    version: 2,
+    exerciseFeedback: {},
+    feedback: {},
+    title: workout.title,
+    date,
+    notes: "",
+    queue,
+    index: 0,
+    timer: null,
+    phase: "ready",
+    timing: clone(workout.timing ?? {}),
+    autoAdvance: true,
+    sound: true,
+    keepAwake: true,
+    paced: false,
+    startedAt: new Date(now).toISOString(),
+    operationId: crypto.randomUUID(),
+    pending: null,
+    estimatedDurationSeconds: estimateWorkout(workout).seconds,
+    metadata: Object.fromEntries(["reuse", "sessionKind", "templateId", "equipmentContext", "supplementalIds"].filter((k2) => workout[k2] !== void 0).map((k2) => [k2, clone(workout[k2])]))
+  };
+  if (workout.id) s2.metadata.sourceWorkoutId = workout.id;
+  if (s2.timing.preparationSeconds > 0) startTimer(s2, "preparation", s2.timing.preparationSeconds, now);
+  return s2;
 }
 var remaining = (timer, now) => timer ? Math.max(0, timer.running ? (timer.deadline - now) / 1e3 : timer.remaining) : 0;
+var currentTiming = (session2) => {
+  const step = session2.queue[session2.index];
+  return { ...timingDefaults, restSeconds: session2.restSeconds ?? 60, timedRestSeconds: session2.timedRestSeconds ?? 0, ...step?.libraryTiming, ...session2.timing, ...step?.timing, ...(step?.entry ?? step?.target)?.timing };
+};
 function startTimer(session2, kind, seconds, now) {
-  session2.timer = { kind, running: true, remaining: seconds, deadline: now + seconds * 1e3, lastTick: now };
+  session2.phase = kind;
+  session2.timer = { kind, running: true, remaining: seconds, duration: seconds, deadline: now + seconds * 1e3, lastTick: now };
+}
+function beginActive(session2, now) {
+  const step = session2.queue[session2.index];
+  if (!step) return;
+  const target = step.entry ?? step.target, seconds = target.seconds > 0 ? target.seconds : session2.paced ? setDuration(target, currentTiming(session2)).active : 0;
+  session2.phase = "active";
+  session2.timer = null;
+  if (seconds > 0) startTimer(session2, "exercise", seconds, now);
 }
 function pauseTimer(session2, now) {
   if (session2.timer?.running) {
@@ -316,22 +554,43 @@ function resumeTimer(session2, now) {
     t2.running = true;
   }
 }
+function extendTimer(session2, seconds, now) {
+  const t2 = session2.timer;
+  if (!t2) return;
+  t2.remaining = remaining(t2, now) + seconds;
+  t2.duration = (t2.duration ?? 0) + seconds;
+  if (t2.running) t2.deadline = now + t2.remaining * 1e3;
+  session2.phase = t2.kind;
+}
 function finishSet(session2, actual, now) {
   const step = session2.queue[session2.index];
-  if (!step) return;
+  if (!step || step.actual) return;
+  if (step.target.side === "per_side" && step.side !== "right") {
+    step.leftActual = clone(actual);
+    step.side = "right";
+    const seconds = currentTiming(session2).sideTransitionSeconds;
+    session2.timer = null;
+    session2.phase = "ready";
+    if (seconds > 0) startTimer(session2, "side-transition", seconds, now);
+    else if (session2.autoAdvance) beginActive(session2, now);
+    return;
+  }
+  const t2 = currentTiming(session2);
   step.actual = clone(actual);
+  if (step.leftActual) step.actual.sideResults = [{ side: "left", reps: step.leftActual.reps ?? null, seconds: step.leftActual.seconds ?? null, load: step.leftActual.load ?? null, unit: step.leftActual.unit ?? null }, { side: "right", reps: actual.reps ?? null, seconds: actual.seconds ?? null, load: actual.load ?? null, unit: actual.unit ?? null }];
   step.actual.prescription = clone(step.target);
-  delete step.actual.prescription.repsInReserve;
-  delete step.actual.prescription.notes;
-  delete step.actual.prescription.prescription;
+  for (const k2 of ["repsInReserve", "notes", "prescription", "sideResults"]) delete step.actual.prescription[k2];
   delete step.actual.targetRepsInReserve;
   session2.index++;
   session2.timer = null;
-  if (session2.index >= session2.queue.length) return;
-  const next = session2.queue[session2.index];
-  const rest = step.target.seconds > 0 ? session2.timedRestSeconds : session2.restSeconds;
+  session2.phase = session2.index >= session2.queue.length ? "completion" : "ready";
+  if (session2.phase === "completion") {
+    session2.endedAt = new Date(now).toISOString();
+    return;
+  }
+  const rest = restAfter(step, session2.queue[session2.index], t2);
   if (rest > 0) startTimer(session2, "rest", rest, now);
-  else if (session2.autoAdvance && next.target.seconds > 0) startTimer(session2, "exercise", next.target.seconds, now);
+  else if (session2.autoAdvance) beginActive(session2, now);
 }
 function skipSet(session2) {
   const step = session2.queue[session2.index];
@@ -340,34 +599,34 @@ function skipSet(session2) {
   step.actual = null;
   session2.index++;
   session2.timer = null;
+  session2.phase = session2.index >= session2.queue.length ? "completion" : "ready";
 }
 function afterRest(session2, now) {
   session2.timer = null;
-  const next = session2.queue[session2.index];
-  if (session2.autoAdvance && next?.target.seconds > 0) startTimer(session2, "exercise", next.target.seconds, now);
+  session2.phase = "ready";
+  if (session2.autoAdvance) beginActive(session2, now);
 }
-function tick(session2, now) {
+function tick(session2, now, foreground = true) {
   const t2 = session2.timer;
   if (!t2?.running) return null;
-  if (now - t2.lastTick > 5e3) {
-    t2.remaining = Math.max(0, (t2.deadline - t2.lastTick) / 1e3);
-    t2.running = false;
-    return "suspended";
-  }
+  const observed = foreground && now - (t2.lastTick ?? now) <= 5e3;
   t2.lastTick = now;
   if (now < t2.deadline) return null;
-  if (t2.kind === "rest") {
-    afterRest(session2, now);
-    return "rest-ended";
-  }
-  const actual = clone(session2.queue[session2.index].target);
-  actual.reps = null;
-  delete actual.repsInReserve;
-  delete actual.notes;
-  finishSet(session2, actual, now);
-  return "set-ended";
+  t2.remaining = 0;
+  t2.running = false;
+  session2.phase = t2.kind === "exercise" ? "confirm" : "ready";
+  if (t2.kind !== "exercise" && observed && session2.autoAdvance) afterRest(session2, now);
+  return t2.kind === "exercise" ? "confirmation-required" : "phase-ended";
 }
-function completedWorkout(session2) {
+function carryLoad(session2) {
+  const step = session2.queue[session2.index], entry = step.entry ?? step.target;
+  for (const next of session2.queue.slice(session2.index + 1)) {
+    if (next.ei !== step.ei) continue;
+    next.entry ??= clone(next.target);
+    for (const key of ["load", "unit", "loadMeaning", "bandLevel", "bandId"]) if (entry[key] !== void 0) next.entry[key] = clone(entry[key]);
+  }
+}
+function completedWorkout(session2, now = Date.now()) {
   const exercises = [];
   for (const step of session2.queue) {
     if (!step.actual) continue;
@@ -379,10 +638,10 @@ function completedWorkout(session2) {
     e3.sets.push(clone(step.actual));
   }
   if (!exercises.length) throw Error("Log at least one set before saving a session.");
-  return { title: session2.title, status: "completed", date: session2.date, notes: session2.notes, ...session2.feedback ? { feedback: clone(session2.feedback) } : {}, exercises: exercises.map(({ ei: ei2, ...e3 }) => e3) };
+  return { ...session2.metadata, title: session2.title, status: "completed", date: session2.date, notes: session2.notes, ...session2.version === 2 ? { startedAt: session2.startedAt, actualDurationSeconds: Math.max(0, ((session2.endedAt ? Date.parse(session2.endedAt) : now) - Date.parse(session2.startedAt)) / 1e3), estimatedDurationSeconds: session2.estimatedDurationSeconds } : {}, ...session2.feedback ? { feedback: clone(session2.feedback) } : {}, exercises: exercises.map(({ ei: ei2, ...e3 }) => e3) };
 }
 
-// integrations/training-companion/ui/auth-session.js
+// apps/training-companion/rr/ui/auth-session.js
 var sessionHintKey = "rr-training-authenticated-tab-v1";
 var recoverable = /* @__PURE__ */ new Set(["login_required", "consent_required", "missing_refresh_token", "interaction_required"]);
 async function restoreSession(client2, { search, hash = "", storage, replace }) {
@@ -433,7 +692,7 @@ function clearSessionHint(storage) {
   }
 }
 
-// integrations/training-companion/node_modules/@auth0/auth0-spa-js/dist/auth0-spa-js.production.esm.js
+// apps/training-companion/rr/node_modules/@auth0/auth0-spa-js/dist/auth0-spa-js.production.esm.js
 function e(e3, t2) {
   var n2 = {};
   for (var o2 in e3) Object.prototype.hasOwnProperty.call(e3, o2) && t2.indexOf(o2) < 0 && (n2[o2] = e3[o2]);
@@ -6096,7 +6355,7 @@ var Mu = class {
   }
 };
 
-// integrations/training-companion/ui/auth.js
+// apps/training-companion/rr/ui/auth.js
 var config;
 var client;
 async function initializeAuth() {
@@ -6154,10 +6413,10 @@ async function activateAccount() {
   return result;
 }
 
-// integrations/training-companion/ui/client.js
+// apps/training-companion/rr/ui/client.js
 var $2 = (s2) => document.querySelector(s2);
 var app = $2("#app");
-var escape2 = (v2) => String(v2 ?? "").replace(/[&<>"']/g, (c2) => ({ "&": "&amp;", "<": "&lt;", ">": "&gt;", '"': "&quot;", "'": "&#39;" })[c2]);
+var escape3 = (v2) => String(v2 ?? "").replace(/[&<>"']/g, (c2) => ({ "&": "&amp;", "<": "&lt;", ">": "&gt;", '"': "&quot;", "'": "&#39;" })[c2]);
 var today = () => {
   const d2 = /* @__PURE__ */ new Date();
   return `${d2.getFullYear()}-${String(d2.getMonth() + 1).padStart(2, "0")}-${String(d2.getDate()).padStart(2, "0")}`;
@@ -6167,6 +6426,13 @@ var countSets = (w2) => w2.exercises.reduce((n2, e3) => n2 + e3.sets.length, 0);
 var totals = (w2) => `${w2.exercises.length} ${w2.exercises.length === 1 ? "exercise" : "exercises"} \xB7 ${countSets(w2)} ${countSets(w2) === 1 ? "set" : "sets"}`;
 var blankSet = () => ({ reps: null, seconds: null, load: null, unit: null, loadMeaning: "unspecified", side: "unspecified" });
 var feedbackDraft = null;
+var routines = [];
+var analytics = null;
+var libraryFilter = "regular";
+var collectionFilter = "";
+var supplementParent = null;
+var routineIntent = null;
+var routineEditId = null;
 var profile;
 var workouts = [];
 var session = null;
@@ -6190,7 +6456,8 @@ var toast = (text2) => {
   $2("#toast").classList.add("visible");
   toastHandle = setTimeout(() => $2("#toast").classList.remove("visible"), 4500);
 };
-var library = createLibrary({ app, rpc, escape: escape2, toast, navigate, render, persist, addToWorkout: (exercise) => {
+var media = createMedia({ app, rpc, toast });
+var library = createLibrary({ app, rpc, escape: escape3, toast, navigate, render, persist, addToWorkout: (exercise) => {
   if (builderIntent) throw Error("Retry your pending workout save first.");
   builder ??= { title: "", date: today(), status: "planned", notes: "", exercises: [] };
   if (builder.exercises.length >= 50) throw Error("A workout can contain up to 50 exercises.");
@@ -6237,8 +6504,11 @@ function loadDraft() {
       builder = saved.builder;
       builderIntent = saved.builderIntent;
       if (session?.timer) {
-        session.timer.running = false;
-        session.timer.remaining = Math.max(0, session.timer.remaining);
+        if (session.version === 2) tick(session, Date.now(), false);
+        else {
+          session.timer.running = false;
+          session.timer.remaining = Math.max(0, session.timer.remaining);
+        }
         restored = true;
       }
     }
@@ -6259,33 +6529,34 @@ function navigate(route) {
   if (location.hash === "#" + route) render();
   else location.hash = route;
 }
-var setText = (s2) => [s2.reps !== null && s2.reps !== void 0 ? `${s2.reps} reps` : null, s2.seconds !== null && s2.seconds !== void 0 ? `${s2.seconds}s` : null, s2.load !== null && s2.load !== void 0 ? `${s2.load} ${s2.unit} ${s2.loadMeaning === "per_hand" ? "per hand" : s2.loadMeaning === "total" ? "total" : s2.loadMeaning === "assistance" ? "assistance" : ""}` : null, s2.loadMeaning === "bodyweight" ? "bodyweight" : null, s2.side && s2.side !== "unspecified" ? s2.side.replace("_", " ") : null].filter(Boolean).join(" \xB7 ") || "Log as you go";
-var heading = (eyebrow, title, subtitle = "", extra = "") => `<div class="page-heading"><div><div class="eyebrow">${eyebrow}</div><h1>${escape2(title)}</h1>${subtitle ? `<p>${escape2(subtitle)}</p>` : ""}</div>${extra}</div>`;
-var error = () => errorText ? `<p class="inline-error" role="alert">${escape2(errorText)}</p>` : "";
-var planCard = (w2) => `<article class="workout-card"><div class="eyebrow">${w2.exercises.some((e3) => e3.sets.some((s2) => s2.seconds > 0)) ? "Timed + movement" : "Strength session"}</div><h3>${escape2(w2.title)}</h3><p>${escape2(w2.exercises.map((e3) => e3.name).join(" \xB7 "))}</p><div class="card-bottom"><span>${totals(w2)}</span><button class="small secondary" data-action="detail" data-id="${w2.id}" aria-label="View ${escape2(w2.title)}">View \u2197</button></div></article>`;
+var setText = (s2) => [s2.reps !== null && s2.reps !== void 0 ? `${s2.reps} reps` : null, s2.seconds !== null && s2.seconds !== void 0 ? `${s2.seconds}s` : null, s2.load !== null && s2.load !== void 0 ? `${s2.load} ${s2.unit} ${s2.loadMeaning === "per_hand" ? "per hand" : s2.loadMeaning === "total" ? "total" : s2.loadMeaning === "assistance" ? "assistance" : ""}` : null, s2.bandLevel ? "Band: " + bandLabels[s2.bandLevel] + (s2.bandId ? " (" + s2.bandId + ")" : "") : null, s2.loadMeaning === "bodyweight" ? "bodyweight" : null, s2.side && s2.side !== "unspecified" ? s2.side.replace("_", " ") : null].filter(Boolean).join(" \xB7 ") || "Log as you go";
+var heading = (eyebrow, title, subtitle = "", extra = "") => `<div class="page-heading"><div><div class="eyebrow">${eyebrow}</div><h1>${escape3(title)}</h1>${subtitle ? `<p>${escape3(subtitle)}</p>` : ""}</div>${extra}</div>`;
+var error = () => errorText ? `<p class="inline-error" role="alert">${escape3(errorText)}</p>` : "";
+var planCard = (w2) => `<article class="workout-card"><div class="eyebrow">${w2.exercises.some((e3) => e3.sets.some((s2) => s2.seconds > 0)) ? "Timed + movement" : "Strength session"}</div><h3>${escape3(w2.title)}</h3><p>${escape3(w2.exercises.map((e3) => e3.name).join(" \xB7 "))}</p><div class="card-bottom"><span>${totals(w2)} \xB7 ${estimateLabel(w2)}</span><button class="small secondary" data-action="detail" data-id="${w2.id}" aria-label="View ${escape3(w2.title)}">View \u2197</button></div></article>`;
 function historyRows(rows) {
   return rows.map((w2) => {
     const d2 = /* @__PURE__ */ new Date(w2.date + "T12:00:00");
-    return `<article class="history-row"><div class="history-date">${d2.toLocaleDateString(void 0, { month: "short" })}<strong>${d2.getDate()}</strong></div><div class="history-info"><h3>${escape2(w2.title)}</h3><p>${totals(w2)} logged</p></div><button data-action="detail" data-id="${w2.id}" aria-label="Review ${escape2(w2.title)}">\u2197</button></article>`;
+    return `<article class="history-row"><div class="history-date">${d2.toLocaleDateString(void 0, { month: "short" })}<strong>${d2.getDate()}</strong></div><div class="history-info"><h3>${escape3(w2.title)}</h3><p>${totals(w2)} logged</p></div><button data-action="detail" data-id="${w2.id}" aria-label="Review ${escape3(w2.title)}">\u2197</button></article>`;
   }).join("");
 }
 function home() {
-  const plans = workouts.filter((w2) => w2.status === "planned"), recent = workouts.filter((w2) => w2.status === "completed").sort((a2, b2) => b2.date.localeCompare(a2.date));
+  const allPlans = workouts.filter((w2) => w2.status === "planned");
+  const plans = allPlans.filter((w2) => (libraryFilter === "temporary" ? w2.reuse === "temporary" : libraryFilter === "optional" ? w2.sessionKind === "supplemental" : libraryFilter === "favorites" ? w2.favorite : w2.reuse !== "temporary" && w2.sessionKind !== "supplemental") && (!collectionFilter || (w2.collections ?? []).includes(collectionFilter))), recent = workouts.filter((w2) => w2.status === "completed").sort((a2, b2) => b2.date.localeCompare(a2.date));
   const next = plans[0];
-  return `${heading("Your training space", "A little stronger,\none session at a time.", "Your workouts, your pace. Everything in one place.", `<span class="date-chip">${(/* @__PURE__ */ new Date()).toLocaleDateString(void 0, { weekday: "short", month: "short", day: "numeric" })}</span>`)}${feedbackDraft ? '<div class="notice">Feedback draft saved. <button data-action="resume-feedback">Continue feedback</button></div>' : ""}${session ? `<div class="notice"><strong>You have a session in progress.</strong> ${escape2(session.title)} \xB7 ${session.queue.filter((s2) => s2.actual).length} sets logged.<div class="actions"><button class="small" data-action="resume">Resume session \u2192</button><button class="small quiet" data-action="discard">Discard draft</button></div></div>` : ""}<div class="dashboard"><section class="hero"><div class="eyebrow">${next ? "Ready when you are" : "Make room for movement"}</div><h2>${escape2(next?.title ?? "Your first workout\nstarts here.")}</h2><p>${next ? `${next.exercises.length} exercises \xB7 ${countSets(next)} sets \xB7 ${escape2(prettyDate(next.date))}` : "Build a simple plan, or log a workout as you go."}</p><div class="hero-footer"><button data-action="${next ? "detail" : "new"}" ${next ? `data-id="${next.id}"` : ""}>${next ? "Open workout" : "Create a workout"} <span aria-hidden="true">\u2197</span></button><span>${next ? "A plan to follow.\nRoom to adapt." : "Start small.\nMake it yours."}</span></div></section><section class="card companion-card"><div class="orb" aria-hidden="true">\u2733</div><div><h3>Plan it your way.</h3><p>Create a workout here, or ask your connected assistant to make one. Refresh to see its latest changes.</p></div><button class="secondary small" data-action="refresh">Refresh workouts \u21BB</button></section></div><div class="section-heading"><h2>Your workouts</h2><button class="quiet small" data-action="new">\uFF0B New workout</button></div>${builder ? '<div class="notice">An unsaved workout draft is waiting. <button class="quiet small" data-action="builder">Continue editing \u2192</button></div>' : ""}<div class="plan-list">${plans.length ? plans.map(planCard).join("") : '<div class="empty">No plans yet. Add exercises, sets, or timed intervals to build your first one.</div>'}</div><div class="section-heading"><h2>Recently completed</h2><a class="help" href="#history">View history \u2192</a></div>${recent.length ? historyRows(recent.slice(0, 3)) : '<div class="empty">Your completed sessions will appear here.</div>'}`;
+  return `${heading("Your training space", "A little stronger,\none session at a time.", "Your workouts, your pace. Everything in one place.", `<span class="date-chip">${(/* @__PURE__ */ new Date()).toLocaleDateString(void 0, { weekday: "short", month: "short", day: "numeric" })}</span>`)}${feedbackDraft ? '<div class="notice">Feedback draft saved. <button data-action="resume-feedback">Continue feedback</button></div>' : ""}${session ? `<div class="notice"><strong>You have a session in progress.</strong> ${escape3(session.title)} \xB7 ${session.queue.filter((s2) => s2.actual).length} sets logged.<div class="actions"><button class="small" data-action="resume">Resume session \u2192</button><button class="small quiet" data-action="discard">Discard draft</button></div></div>` : ""}<div class="dashboard"><section class="hero"><div class="eyebrow">${next ? "Ready when you are" : "Make room for movement"}</div><h2>${escape3(next?.title ?? "Your first workout\nstarts here.")}</h2><p>${next ? `${next.exercises.length} exercises \xB7 ${countSets(next)} sets \xB7 ${escape3(prettyDate(next.date))}` : "Build a simple plan, or log a workout as you go."}</p><div class="hero-footer"><button data-action="${next ? "detail" : "new"}" ${next ? `data-id="${next.id}"` : ""}>${next ? "Open workout" : "Create a workout"} <span aria-hidden="true">\u2197</span></button><span>${next ? "A plan to follow.\nRoom to adapt." : "Start small.\nMake it yours."}</span></div></section><section class="card companion-card"><div class="orb" aria-hidden="true">\u2733</div><div><h3>Plan it your way.</h3><p>Create a workout here, or ask your connected assistant to make one. Refresh to see its latest changes.</p></div><button class="secondary small" data-action="refresh">Refresh workouts \u21BB</button></section></div><div class="actions"><button class="secondary" data-action="routines">Routines</button><button class="secondary" data-action="analytics">Analytics</button></div><div class="section-heading"><h2>Your workouts</h2><button class="quiet small" data-action="new">\uFF0B New workout</button></div>${builder ? '<div class="notice">An unsaved workout draft is waiting. <button class="quiet small" data-action="builder">Continue editing \u2192</button></div>' : ""}<div class="form-row"><label class="field">Show<select data-filter="kind">${options([["regular", "Regular workouts"], ["favorites", "Favorites"], ["optional", "Optional sessions"], ["temporary", "Temporary workouts"]], libraryFilter)}</select></label><label class="field">Collection<select data-filter="collection">${options([["", "All collections"], ...[...new Set(allPlans.flatMap((w2) => w2.collections ?? []))].sort().map((c2) => [c2, c2])], collectionFilter)}</select></label></div><div class="plan-list">${plans.length ? plans.map(planCard).join("") : '<div class="empty">No plans yet. Add exercises, sets, or timed intervals to build your first one.</div>'}</div><div class="section-heading"><h2>Recently completed</h2><a class="help" href="#history">View history \u2192</a></div>${recent.length ? historyRows(recent.slice(0, 3)) : '<div class="empty">Your completed sessions will appear here.</div>'}`;
 }
 function detail(w2) {
-  return `<div class="narrow"><a class="back" href="#${w2.status === "completed" ? "history" : "workouts"}">\u2190 Back to ${w2.status === "completed" ? "history" : "workouts"}</a>${heading(w2.status === "planned" ? "Your plan" : "Saved session", w2.title, `${prettyDate(w2.date)} \xB7 ${totals(w2)}`)}<div class="actions">${w2.status === "planned" ? `<button data-action="start" data-id="${w2.id}">Start workout \u2192</button><button class="secondary" data-action="edit" data-id="${w2.id}">Edit plan</button>` : `<button data-action="repeat" data-id="${w2.id}">Use as a new plan</button><button class="secondary" data-action="edit-feedback" data-id="${w2.id}">Feedback & recovery</button>`}</div>${error()}${w2.exercises.map((e3) => `<section class="card detail-exercise"><h3>${escape2(e3.name)}</h3>${e3.notes ? `<p class="text-note"><strong>This workout:</strong> ${escape2(e3.notes)}</p>` : ""}${e3.guidance ? `<details><summary>Form &amp; muscles \xB7 saved guidance</summary>${library.guidance(e3.guidance)}</details>` : `<button class="quiet small" data-action="library-from-workout" data-id="${w2.id}" data-e="${w2.exercises.indexOf(e3)}">Add to exercise library</button>`}${e3.sets.length ? e3.sets.map((s2, i2) => `<div class="set-line"><span>Set ${i2 + 1}</span><span>${w2.status === "completed" ? "Actual: " : ""}${escape2(setText(s2))}${s2.targetRepsInReserve != null ? " \xB7 target RIR " + (s2.targetRepsInReserve === 5 ? "5+" : s2.targetRepsInReserve) : ""}</span></div>`).join("") : '<p class="help">No sets in this exercise yet.</p>'}</section>`).join("")}${w2.notes ? `<section class="card detail-exercise"><h3>Notes</h3><p class="help text-note">${escape2(w2.notes)}</p></section>` : ""}${w2.status === "completed" ? feedbackSummary(w2) : ""}<p class="save-status">Saved \xB7 revision ${w2.revision}.${w2.status === "planned" ? " Starting a session fetches the latest version of this plan." : ""}</p></div>`;
+  return `<div class="narrow"><a class="back" href="#${w2.status === "completed" ? "history" : "workouts"}">\u2190 Back to ${w2.status === "completed" ? "history" : "workouts"}</a>${heading(w2.status === "planned" ? "Your plan" : "Saved session", w2.title, `${prettyDate(w2.date)} \xB7 ${totals(w2)} \xB7 ${w2.status === "planned" ? estimateLabel(w2) : w2.actualDurationSeconds != null ? minutes(w2.actualDurationSeconds) + " actual" : "duration unknown"}`)}<div class="actions">${w2.status === "planned" ? `<button data-action="start" data-id="${w2.id}">Start workout \u2192</button><button class="secondary" data-action="edit" data-id="${w2.id}">Edit plan</button><button class="secondary" data-action="favorite" data-id="${w2.id}">${w2.favorite ? "\u2605 Favorite" : "\u2606 Favorite"}</button>${w2.reuse === "temporary" ? `<button class="secondary" data-action="promote" data-id="${w2.id}">Make reusable</button>` : ""}` : `<button data-action="repeat" data-id="${w2.id}">Use as a new plan</button><button class="secondary" data-action="edit-feedback" data-id="${w2.id}">Feedback & recovery</button>`}</div>${w2.status === "completed" && w2.sessionKind !== "supplemental" ? supplements(w2) : ""}${error()}${w2.exercises.map((e3) => `<section class="card detail-exercise"><h3>${escape3(e3.name)}</h3>${e3.notes ? `<p class="text-note"><strong>This workout:</strong> ${escape3(e3.notes)}</p>` : ""}${e3.guidance ? `<details><summary>Form &amp; muscles \xB7 saved guidance</summary>${library.guidance(e3.guidance)}</details>` : `<button class="quiet small" data-action="library-from-workout" data-id="${w2.id}" data-e="${w2.exercises.indexOf(e3)}">Add to exercise library</button>`}${e3.sets.length ? e3.sets.map((s2, i2) => `<div class="set-line"><span>Set ${i2 + 1}</span><span>${w2.status === "completed" ? "Actual: " : ""}${escape3(setText(s2))}${s2.targetRepsInReserve != null ? " \xB7 target RIR " + (s2.targetRepsInReserve === 5 ? "5+" : s2.targetRepsInReserve) : ""}</span></div>`).join("") : '<p class="help">No sets in this exercise yet.</p>'}</section>`).join("")}${w2.notes ? `<section class="card detail-exercise"><h3>Notes</h3><p class="help text-note">${escape3(w2.notes)}</p></section>` : ""}${w2.status === "completed" ? feedbackSummary(w2) : ""}<p class="save-status">Saved \xB7 revision ${w2.revision}.${w2.status === "planned" ? " Starting a session fetches the latest version of this plan." : ""}</p></div>`;
 }
 function options(values, selected) {
   return values.map(([v2, label]) => `<option value="${v2}" ${v2 === selected ? "selected" : ""}>${label}</option>`).join("");
 }
 function inputField(label, value, attrs = "", type = "number") {
-  return `<label class="field">${label}<input type="${type}" value="${escape2(value ?? "")}" ${attrs}></label>`;
+  return `<label class="field">${label}<input type="${type}" value="${escape3(value ?? "")}" ${attrs}></label>`;
 }
 function builderPage() {
   if (!builder) return "";
-  return `<div class="narrow"><a class="back" href="#workouts">\u2190 Your workouts</a>${heading(builder.id ? "Edit your plan" : "Make it yours", builder.id ? "Fine-tune your workout." : "Build a workout.", "Reps, timed intervals, or a mix. Leave unknown values blank.")}<form id="builder-form">${inputField("Workout name", builder.title, 'name="title" maxlength="160" required placeholder="e.g. Upper body \xB7 at home"', "text")}<div class="form-row">${inputField("Planned date", builder.date, 'name="date" required', "date")}<label class="field">Workout notes<textarea name="notes" maxlength="3000" placeholder="Anything you want to remember">${escape2(builder.notes)}</textarea></label></div>${builder.exercises.map((e3, ei2) => `<section class="card exercise-editor"><div class="exercise-title"><input aria-label="Exercise ${ei2 + 1} name" data-e="${ei2}" data-field="name" value="${escape2(e3.name)}" maxlength="160" required placeholder="Exercise name" ${e3.exerciseId ? "readonly" : ""}><button type="button" class="quiet small" data-action="remove-exercise" data-e="${ei2}" aria-label="Remove exercise ${ei2 + 1}">\xD7</button></div>${e3.exerciseId ? `<p class="help">Library exercise \xB7 saved revision ${e3.exerciseRevision} <button type="button" class="quiet small" data-action="refresh-guidance" data-e="${ei2}">Use latest guidance</button></p>` : ""}<label class="field">Notes for this workout<textarea data-e="${ei2}" data-field="notes" maxlength="3000" placeholder="e.g. Slow and controlled">${escape2(e3.notes ?? "")}</textarea></label>${e3.sets.map((s2, si2) => `<div class="set-editor"><div class="set-heading"><span>SET ${si2 + 1}</span><button type="button" class="quiet small" data-action="remove-set" data-e="${ei2}" data-s="${si2}" aria-label="Remove set ${si2 + 1} of exercise ${ei2 + 1}">Remove</button></div><div class="set-fields">${inputField("Reps", s2.reps, `min="0" max="10000" step="1" data-e="${ei2}" data-s="${si2}" data-field="reps" placeholder="\u2014"`)}${inputField("Seconds", s2.seconds, `min="1" max="86400" step="1" data-e="${ei2}" data-s="${si2}" data-field="seconds" placeholder="\u2014"`)}${inputField("Target RIR (5 = 5+)", s2.targetRepsInReserve, `min="0" max="5" step="1" data-e="${ei2}" data-s="${si2}" data-field="targetRepsInReserve"`)}${inputField("Weight", s2.load, `min="0" max="10000" step="any" data-e="${ei2}" data-s="${si2}" data-field="load" placeholder="\u2014"`)}<label class="field">Unit<select data-e="${ei2}" data-s="${si2}" data-field="unit">${options([["", "Not set"], ["lb", "lb"], ["kg", "kg"]], s2.unit ?? "")}</select></label><label class="field">Weight means<select data-e="${ei2}" data-s="${si2}" data-field="loadMeaning">${options([["unspecified", "Not set"], ["per_hand", "Per hand"], ["total", "Total"], ["bodyweight", "Bodyweight"], ["assistance", "Assistance"]], s2.loadMeaning)}</select></label><label class="field">Side<select data-e="${ei2}" data-s="${si2}" data-field="side">${options([["unspecified", "Not set"], ["per_side", "Per side"], ["both", "Both"], ["left", "Left"], ["right", "Right"]], s2.side)}</select></label></div></div>`).join("")}<button type="button" class="secondary small" data-action="add-set" data-e="${ei2}">\uFF0B Add set</button></section>`).join("")}<div class="editor-actions"><button type="button" class="secondary" data-action="add-exercise">\uFF0B Add exercise</button><button type="button" class="secondary" data-action="library">Choose from library</button></div><p class="help">Timed intervals use the seconds field. During a session you can choose hands-free transitions and rest lengths. A saved plan is separate from your completed session.</p>${error()}${builderConflict ? '<div class="notice">This plan changed elsewhere. Keep your edits as a new plan, or discard this draft and reload the latest.<div class="actions"><button type="button" data-action="save-copy">Keep as new plan</button><button type="button" class="secondary" data-action="reload-plan">Discard edits & reload</button></div></div>' : ""}<button class="big-button" type="submit" ${busy || builderConflict ? "disabled" : ""}>${busy ? "Saving\u2026" : builderIntent ? "Retry save" : "Save workout plan"}</button><button type="button" class="quiet small" data-action="discard-plan">Discard workout draft</button><p class="save-status">${storageOK ? "Draft saved on this device." : "Device storage unavailable. Keep this page open until saved."}</p>${builderIntent ? '<p class="help">The last save has an uncertain outcome. Retry it before editing so you don\u2019t create a duplicate.</p>' : ""}</form></div>`;
+  return `<div class="narrow"><a class="back" href="#workouts">\u2190 Your workouts</a>${heading(builder.id ? "Edit your plan" : "Make it yours", builder.id ? "Fine-tune your workout." : "Build a workout.", "Reps, timed intervals, or a mix. Leave unknown values blank.")}<form id="builder-form">${programmingFields(builder)}${inputField("Workout name", builder.title, 'name="title" maxlength="160" required placeholder="e.g. Upper body \xB7 at home"', "text")}<div class="form-row">${inputField("Planned date", builder.date, 'name="date" required', "date")}<label class="field">Workout notes<textarea name="notes" maxlength="3000" placeholder="Anything you want to remember">${escape3(builder.notes)}</textarea></label></div>${builder.exercises.map((e3, ei2) => `<section class="card exercise-editor"><div class="exercise-title"><input aria-label="Exercise ${ei2 + 1} name" data-e="${ei2}" data-field="name" value="${escape3(e3.name)}" maxlength="160" required placeholder="Exercise name" ${e3.exerciseId ? "readonly" : ""}><button type="button" class="quiet small" data-action="remove-exercise" data-e="${ei2}" aria-label="Remove exercise ${ei2 + 1}">\xD7</button></div>${e3.exerciseId ? `<p class="help">Library exercise \xB7 saved revision ${e3.exerciseRevision} <button type="button" class="quiet small" data-action="refresh-guidance" data-e="${ei2}">Use latest guidance</button></p>` : ""}<label class="field">Notes for this workout<textarea data-e="${ei2}" data-field="notes" maxlength="3000" placeholder="e.g. Slow and controlled">${escape3(e3.notes ?? "")}</textarea></label>${e3.sets.map((s2, si2) => `<div class="set-editor"><div class="set-heading"><span>SET ${si2 + 1}</span><button type="button" class="quiet small" data-action="remove-set" data-e="${ei2}" data-s="${si2}" aria-label="Remove set ${si2 + 1} of exercise ${ei2 + 1}">Remove</button></div><details><summary>Set timing & band prescription</summary>${timingFields(s2.timing, `data-builder-set-timing data-e="${ei2}" data-s="${si2}" data-key`).replaceAll('data-key="', 'data-key="')}${resistanceFields(s2).replace(/name="([^"]+)"/g, `data-e="${ei2}" data-s="${si2}" data-field="$1"`)}</details><div class="set-fields">${inputField("Reps", s2.reps, `min="0" max="10000" step="1" data-e="${ei2}" data-s="${si2}" data-field="reps" placeholder="\u2014"`)}${inputField("Seconds", s2.seconds, `min="1" max="86400" step="1" data-e="${ei2}" data-s="${si2}" data-field="seconds" placeholder="\u2014"`)}${inputField("Target RIR (5 = 5+)", s2.targetRepsInReserve, `min="0" max="5" step="1" data-e="${ei2}" data-s="${si2}" data-field="targetRepsInReserve"`)}${inputField("Weight", s2.load, `min="0" max="10000" step="any" data-e="${ei2}" data-s="${si2}" data-field="load" placeholder="\u2014"`)}<label class="field">Unit<select data-e="${ei2}" data-s="${si2}" data-field="unit">${options([["", "Not set"], ["lb", "lb"], ["kg", "kg"]], s2.unit ?? "")}</select></label><label class="field">Weight means<select data-e="${ei2}" data-s="${si2}" data-field="loadMeaning">${options([["unspecified", "Not set"], ["per_hand", "Per hand"], ["total", "Total"], ["bodyweight", "Bodyweight"], ["assistance", "Assistance"], ["band", "Resistance band"]], s2.loadMeaning)}</select></label><label class="field">Side<select data-e="${ei2}" data-s="${si2}" data-field="side">${options([["unspecified", "Not set"], ["per_side", "Per side"], ["both", "Both"], ["left", "Left"], ["right", "Right"]], s2.side)}</select></label></div></div>`).join("")}<button type="button" class="secondary small" data-action="add-set" data-e="${ei2}">\uFF0B Add set</button></section>`).join("")}<div class="editor-actions"><button type="button" class="secondary" data-action="add-exercise">\uFF0B Add exercise</button><button type="button" class="secondary" data-action="library">Choose from library</button></div><p class="help">Timed intervals use the seconds field. During a session you can choose hands-free transitions and rest lengths. A saved plan is separate from your completed session.</p>${error()}${builderConflict ? '<div class="notice">This plan changed elsewhere. Keep your edits as a new plan, or discard this draft and reload the latest.<div class="actions"><button type="button" data-action="save-copy">Keep as new plan</button><button type="button" class="secondary" data-action="reload-plan">Discard edits & reload</button></div></div>' : ""}<button class="big-button" type="submit" ${busy || builderConflict ? "disabled" : ""}>${busy ? "Saving\u2026" : builderIntent ? "Retry save" : "Save workout plan"}</button><button type="button" class="quiet small" data-action="discard-plan">Discard workout draft</button><p class="save-status">${storageOK ? "Draft saved on this device." : "Device storage unavailable. Keep this page open until saved."}</p>${builderIntent ? '<p class="help">The last save has an uncertain outcome. Retry it before editing so you don\u2019t create a duplicate.</p>' : ""}</form></div>`;
 }
 function previousSet(step) {
   const prior = workouts.filter((w2) => w2.status === "completed").sort((a2, b2) => b2.date.localeCompare(a2.date) || b2.updatedAt.localeCompare(a2.updatedAt));
@@ -6295,29 +6566,37 @@ function previousSet(step) {
   }
   return "No previous set recorded yet.";
 }
+function supplements(w2) {
+  const source = workouts.find((p2) => p2.id === w2.sourceWorkoutId), ids = source?.supplementalIds;
+  const choices = workouts.filter((p2) => p2.status === "planned" && p2.sessionKind === "supplemental" && (!ids?.length || ids.includes(p2.id)));
+  return choices.length ? `<section class="card detail-exercise"><h2>Optional next session</h2><p>Your primary workout is complete. These sessions are entirely optional.</p>${choices.map((p2) => `<button class="secondary" data-action="supplement" data-id="${p2.id}" data-parent="${w2.id}">${escape3(p2.title)} \xB7 ${estimateLabel(p2)}</button>`).join("")}<a href="#workouts">Done for today</a></section>` : "";
+}
 function sessionPage() {
-  if (!session) return '<div class="empty">No session in progress. <a href="#workouts">Choose a workout \u2192</a></div>';
+  if (!session) return '<div class="empty">Choose a workout to begin.</div>';
   const step = session.queue[session.index];
   if (!step) return reviewPage();
-  const t2 = session.timer, isRest = t2?.kind === "rest";
-  const done = session.queue.filter((x2) => x2.actual).length;
-  const next = session.queue[session.index + 1];
-  return `<div class="narrow"><div class="session-header"><a class="back" href="#workouts">\u2190 Your workouts</a><span class="pill">${done} / ${session.queue.length} logged</span></div><div class="help">${escape2(session.title)}</div><div class="progress-track"><div class="progress-fill" style="width:${session.index / session.queue.length * 100}%"></div></div>${restored ? '<div class="notice">Your session is restored. Any timer is paused; resume when you\u2019re ready.</div>' : ""}${error()}<section class="card session-card ${isRest ? "rest" : ""}"><div class="eyebrow">${isRest ? "A moment to reset" : `Exercise ${step.ei + 1} \xB7 Set ${step.si + 1}`}</div><h1>${isRest ? "Take a breath." : escape2(step.name)}</h1><p class="help">${isRest ? `Up next: ${escape2(step.name)} \xB7 set ${step.si + 1}` : escape2("Prescribed: " + prescriptionText(step.target))}</p>${!isRest ? `<p class="last text-note">Previous actual \xB7 ${escape2(previousSet(step))}</p>` : ""}${!isRest && step.definition?.notes ? `<p class="text-note">${escape2(step.definition.notes)}</p>` : ""}${!isRest && step.definition?.guidance ? `<details><summary>Form &amp; muscles</summary>${library.guidance(step.definition.guidance)}</details>` : ""}${isRest || step.target.seconds > 0 ? `<div id="timer-value" class="timer" role="timer" aria-label="Time remaining">${formatTime(t2 ? remaining(t2, Date.now()) : step.target.seconds)}</div><p class="timer-label">${isRest ? "Rest remaining" : "Seconds remaining"}</p><div class="actions" style="margin-top:24px">${t2 ? `<button data-action="toggle-timer">${t2.running ? "Pause" : "Resume timer"}</button>${isRest ? '<button class="secondary" data-action="add-rest">\uFF0B 15 sec</button>' : ""}` : '<button data-action="begin-timer">Start interval</button>'}${!isRest ? '<button class="secondary" data-action="skip-set">Skip set \u2192</button>' : ""}</div>${isRest ? '<button class="quiet small" data-action="skip-rest">Skip rest \u2192</button>' : '<p class="help" style="margin-top:16px">Completing the timer logs this interval\u2019s duration. Reps are left blank.</p>'}` : `<form id="set-form"><div class="set-fields">${inputField("Reps completed", step.entry ? step.entry.reps : step.target.reps, 'name="reps" min="0" max="10000" step="1" placeholder="\u2014"')}${inputField("Weight used", step.entry ? step.entry.load : step.target.load, 'name="load" min="0" max="10000" step="any" placeholder="\u2014"')}<label class="field">Unit<select name="unit">${options([["", "Not set"], ["lb", "lb"], ["kg", "kg"]], (step.entry ? step.entry.unit : step.target.unit) ?? "")}</select></label></div><p class="help">${escape2(step.target.loadMeaning === "per_hand" ? "Weight is per hand." : step.target.loadMeaning === "total" ? "Weight is total." : "Weight meaning: " + step.target.loadMeaning.replace("_", " "))} Side: ${escape2(step.target.side.replace("_", " "))}.</p>${setFields(step.entry ?? {}, `session.queue.${session.index}.entry`)}<button class="big-button" type="submit">Log set ${step.si + 1} \u2713</button></form>`}</section><div class="up-next"><span>Then</span><div><strong>${next ? escape2(next.name) + " \xB7 set " + (next.si + 1) : "Review your session"}</strong>${next ? `<p class="help">${escape2(setText(next.target))}</p>` : ""}</div></div>${sessionFeedback(session)}${settings()}<p id="wake-status" class="wake">${escape2(wakeText)}</p><p class="help">Keep the app open for cues and automatic transitions. Switching apps pauses the timer.</p><div class="session-foot">${!isRest && !(step.target.seconds > 0) ? '<button class="quiet" data-action="skip-set">Skip this set</button>' : ""}<button class="quiet" data-action="finish-early">Finish & review</button></div>${!storageOK ? '<p class="storage-warning help">Device storage is unavailable; keep this page open until your session is saved.</p>' : ""}</div>`;
+  const t2 = session.timer, waiting = t2 && t2.kind !== "exercise", entry = step.entry ?? step.target, estimate = estimateRemaining(session, Date.now()), side = step.target.side === "per_side" ? step.side ?? "left" : step.target.side;
+  return `<div class="narrow"><div class="session-header"><a href="#workouts">\u2190 Workouts</a><span class="pill">${session.queue.filter((s2) => s2.actual).length} / ${session.queue.length} logged</span></div><p>${escape3(session.title)} \xB7 <span id="remaining-estimate">${minutes(estimate.seconds)}</span> estimated remaining${estimate.unknownSets ? " + unknown sets" : ""}</p>${restored ? '<p class="notice">Draft restored. Check your current side and confirm only work you performed.</p>' : ""}${error()}<section class="card session-card"><div class="eyebrow">${waiting ? t2.kind.replace("-", " ") : "Active set"} \xB7 Set ${step.si + 1}${side && side !== "unspecified" ? " \xB7 " + escape3(side) : ""}</div><h1>${escape3(step.name)}</h1><p>${waiting ? "Up next" : "Prescribed"}: ${escape3(setText(step.target))}</p>${step.definition?.notes ? `<p>${escape3(step.definition.notes)}</p>` : ""}${step.definition?.guidance?.instructions ? `<p class="help">${escape3(step.definition.guidance.instructions.slice(0, 240))}</p>` : ""}${step.definition?.guidance ? `<details><summary>Reference images & full guidance</summary>${library.guidance(step.definition.guidance)}</details>` : ""}
+ ${t2 ? `<div id="timer-value" class="timer" role="timer">${formatTime(remaining(t2, Date.now()))}</div><p>${session.phase === "confirm" ? "Time is up. Confirm what you completed." : waiting ? "Preparation / transition time" : "Time remaining"}</p><div class="actions"><button data-action="toggle-timer">${t2.running ? "Pause" : "Resume"}</button><button class="secondary" data-action="add-rest">+15 sec</button></div>` : ""}
+ ${waiting ? '<button class="big-button" data-action="skip-rest">Start set now \u2192</button>' : `<form id="set-form"><div class="set-fields">${inputField("Reps completed", entry.reps, 'name="reps" min="0" max="10000" step="1"')}${inputField("Seconds completed", entry.seconds, 'name="seconds" min="0" max="86400" step="any"')}${inputField("Weight used", entry.load, 'name="load" min="0" max="10000" step="any"')}<label class="field">Unit<select name="unit">${options([["", "Not set"], ["lb", "lb"], ["kg", "kg"]], entry.unit ?? "")}</select></label></div><div class="actions"><button type="button" data-action="weight-down" aria-label="Decrease weight">\u2212 Weight</button><button type="button" data-action="weight-up" aria-label="Increase weight">+ Weight</button>${inputField("Increment", session.weightIncrement ?? 2.5, 'data-setting="weightIncrement" min="0.25" max="100" step="any"')}</div><button type="button" class="quiet" data-action="carry-load">Use this resistance for remaining sets</button>${resistanceFields(entry)}<details><summary>Difficulty, RIR & notes \xB7 optional</summary>${setFields(step.entry ?? {}, `session.queue.${session.index}.entry`)}<p class="help">Previous: ${escape3(previousSet(step))}</p></details><button class="big-button" type="submit">${step.target.side === "per_side" && side === "left" ? "Confirm left side \u2192" : "Log completed set \u2713"}</button></form>${!t2 ? '<button class="secondary" data-action="begin-timer">Start timer / pacing</button>' : ""}`}<button class="quiet" data-action="skip-set">Skip set \u2192</button></section><p class="help">Timers do not record completion. Enter actual reps or seconds, including early finishes.</p>${sessionFeedback(session)}${settings()}<p id="wake-status" class="wake">${escape3(wakeText)}</p><p class="help">Background deadlines remain accurate. Audio needs the app open; return to confirm work and start the next phase.</p><button class="quiet" data-action="finish-early">Finish & review</button><p class="save-status">${storageOK ? "Each completed set is saved on this device. Save the reviewed session to sync history." : "Device storage unavailable. Keep this page open until saved."}</p></div>`;
 }
 function settings() {
-  return `<details class="settings"><summary>Session settings</summary><label class="toggle">Auto-start the next timed interval<input type="checkbox" data-setting="autoAdvance" ${session.autoAdvance ? "checked" : ""}></label><label class="toggle">Sound cues<input type="checkbox" data-setting="sound" ${session.sound ? "checked" : ""}></label><label class="toggle">Keep screen awake<input type="checkbox" data-setting="keepAwake" ${session.keepAwake ? "checked" : ""}></label><div class="form-row">${inputField("Rest after rep-based sets", session.restSeconds, 'data-setting="restSeconds" min="0" max="600" step="1"')}${inputField("Rest after timed intervals", session.timedRestSeconds, 'data-setting="timedRestSeconds" min="0" max="600" step="1"')}</div><p class="help">Rest is in seconds. Set timed rest to 0 for back-to-back intervals. These settings apply to this session.</p></details>`;
+  const step = session.queue[session.index];
+  return `<details class="settings"><summary>Timing & session settings</summary><label class="toggle">Pace repetition sets<input type="checkbox" data-setting="paced" ${session.paced ? "checked" : ""}></label><label class="toggle">Auto-start after confirming a set<input type="checkbox" data-setting="autoAdvance" ${session.autoAdvance ? "checked" : ""}></label><label class="toggle">Audible cues<input type="checkbox" data-setting="sound" ${session.sound ? "checked" : ""}></label><label class="toggle">Keep screen awake<input type="checkbox" data-setting="keepAwake" ${session.keepAwake ? "checked" : ""}></label><h3>Session defaults</h3>${timingFields(session.timing, "data-session-timing", true)}<h3>This set overrides</h3>${timingFields((step.entry ?? step.target).timing, "data-set-timing")}<p class="help">Changes update estimates immediately. An already-running timer keeps its deadline; use +15 sec to extend it.</p></details>`;
 }
 function reviewPage() {
   if (!session) return "";
   const done = session.queue.filter((s2) => s2.actual), skipped = session.queue.length - done.length;
-  return `<div class="narrow"><a class="back" href="#session">\u2190 Session</a><div class="review-header"><div class="complete-icon">\u2713</div><div class="eyebrow">Make it count</div><h1 style="margin-top:14px">Session in the books.</h1><p class="muted">Review what you did, then save it to your history.</p><div class="review-stats"><div><strong>${done.length}</strong><span>sets logged</span></div><div><strong>${new Set(done.map((s2) => s2.ei)).size}</strong><span>exercises</span></div></div></div>${skipped ? `<div class="notice">${skipped} unlogged or skipped ${skipped === 1 ? "set is" : "sets are"} excluded from your completed record.</div>` : ""}<form id="review-form">${inputField("Session name", session.title, 'name="title" maxlength="160" required', "text")}${inputField("Session date", session.date, 'name="date" required', "date")}${done.map((step) => `<section class="card detail-exercise"><div class="set-heading"><strong>${escape2(step.name)} \xB7 set ${step.si + 1}</strong></div><div class="set-fields">${inputField("Reps", step.actual.reps, `min="0" max="10000" step="1" data-review="${session.queue.indexOf(step)}" data-field="reps"`)}${inputField("Seconds", step.actual.seconds, `min="0" max="86400" step="any" data-review="${session.queue.indexOf(step)}" data-field="seconds"`)}${inputField("Weight", step.actual.load, `min="0" max="10000" step="any" data-review="${session.queue.indexOf(step)}" data-field="load"`)}<label class="field">Unit<select data-review="${session.queue.indexOf(step)}" data-field="unit">${options([["", "Not set"], ["lb", "lb"], ["kg", "kg"]], step.actual.unit ?? "")}</select></label><label class="field">Weight means<select data-review="${session.queue.indexOf(step)}" data-field="loadMeaning">${options([["unspecified", "Not set"], ["per_hand", "Per hand"], ["total", "Total"], ["bodyweight", "Bodyweight"], ["assistance", "Assistance"]], step.actual.loadMeaning)}</select></label><label class="field">Side<select data-review="${session.queue.indexOf(step)}" data-field="side">${options([["unspecified", "Not set"], ["per_side", "Per side"], ["both", "Both"], ["left", "Left"], ["right", "Right"]], step.actual.side)}</select></label></div></section>`).join("")}${sessionReview(session)}<label class="field" style="margin-top:24px">Overall notes \xB7 optional<textarea name="notes" maxlength="3000" placeholder="Energy, effort, anything to remember\u2026">${escape2(session.notes)}</textarea></label>${error()}<button class="big-button" type="submit" ${busy || !done.length ? "disabled" : ""}>${busy ? "Saving session\u2026" : session.pending ? "Retry saving session" : "Save completed session"}</button><p class="save-status">${session.pending ? "Your save request is retained. Retry safely without duplicating the session." : "Only logged sets will be saved. Your original plan stays unchanged."}</p></form></div>`;
+  return `<div class="narrow"><a class="back" href="#session">\u2190 Session</a><div class="review-header"><div class="complete-icon">\u2713</div><div class="eyebrow">Make it count</div><h1 style="margin-top:14px">Session in the books.</h1><p class="muted">Review what you did, then save it to your history.</p><div class="review-stats"><div><strong>${done.length}</strong><span>sets logged</span></div><div><strong>${new Set(done.map((s2) => s2.ei)).size}</strong><span>exercises</span></div></div></div>${skipped ? `<div class="notice">${skipped} unlogged or skipped ${skipped === 1 ? "set is" : "sets are"} excluded from your completed record.</div>` : ""}<form id="review-form">${inputField("Session name", session.title, 'name="title" maxlength="160" required', "text")}${inputField("Session date", session.date, 'name="date" required', "date")}${done.map((step) => `<section class="card detail-exercise"><div class="set-heading"><strong>${escape3(step.name)} \xB7 set ${step.si + 1}</strong></div><div class="set-fields">${inputField("Reps", step.actual.reps, `min="0" max="10000" step="1" data-review="${session.queue.indexOf(step)}" data-field="reps"`)}${inputField("Seconds", step.actual.seconds, `min="0" max="86400" step="any" data-review="${session.queue.indexOf(step)}" data-field="seconds"`)}${inputField("Weight", step.actual.load, `min="0" max="10000" step="any" data-review="${session.queue.indexOf(step)}" data-field="load"`)}<label class="field">Unit<select data-review="${session.queue.indexOf(step)}" data-field="unit">${options([["", "Not set"], ["lb", "lb"], ["kg", "kg"]], step.actual.unit ?? "")}</select></label><label class="field">Weight means<select data-review="${session.queue.indexOf(step)}" data-field="loadMeaning">${options([["unspecified", "Not set"], ["per_hand", "Per hand"], ["total", "Total"], ["bodyweight", "Bodyweight"], ["assistance", "Assistance"]], step.actual.loadMeaning)}</select></label><label class="field">Side<select data-review="${session.queue.indexOf(step)}" data-field="side">${options([["unspecified", "Not set"], ["per_side", "Per side"], ["both", "Both"], ["left", "Left"], ["right", "Right"]], step.actual.side)}</select></label></div></section>`).join("")}${sessionReview(session)}<label class="field" style="margin-top:24px">Overall notes \xB7 optional<textarea name="notes" maxlength="3000" placeholder="Energy, effort, anything to remember\u2026">${escape3(session.notes)}</textarea></label>${error()}<button class="big-button" type="submit" ${busy || !done.length ? "disabled" : ""}>${busy ? "Saving session\u2026" : session.pending ? "Retry saving session" : "Save completed session"}</button><p class="save-status">${session.pending ? "Your save request is retained. Retry safely without duplicating the session." : "Only logged sets will be saved. Your original plan stays unchanged."}</p></form></div>`;
 }
 function render() {
   const route = location.hash.slice(1) || "workouts";
   document.querySelectorAll("[data-nav]").forEach((a2) => a2.classList.toggle("active", a2.dataset.nav === route));
   if (!profile) return;
   let html;
-  if (route === "feedback") html = editor(feedbackDraft) + error();
+  if (route === "routines") html = routinePage(routines, workouts, routineEditId) + error();
+  else if (route === "analytics") html = analyticsPage(analytics) + error();
+  else if (route === "feedback") html = editor(feedbackDraft) + error();
   else if (route.startsWith("library")) html = library.page(route);
   else if (route === "build") html = builderPage() || home();
   else if (route === "session") html = sessionPage();
@@ -6326,9 +6605,10 @@ function render() {
     const w2 = workouts.find((w3) => w3.id === route.slice(8));
     html = w2 ? detail(w2) : '<div class="empty">This workout is no longer in the latest list. <a href="#workouts">Back to workouts</a></div>';
   } else if (route === "history") html = `${heading("Look how far you\u2019ve come", "Your training, recorded.", "Completed sessions, exactly as you logged them.")}<div class="actions" style="max-width:360px"><button class="secondary" data-action="refresh">Refresh history \u21BB</button></div>${workouts.some((w2) => w2.status === "completed") ? historyRows(workouts.filter((w2) => w2.status === "completed").sort((a2, b2) => b2.date.localeCompare(a2.date) || b2.updatedAt.localeCompare(a2.updatedAt))) : '<div class="empty" style="margin-top:25px">Finish your first session to start your history.</div>'}`;
-  else if (route === "equipment") html = `${heading("Your setup", "Work with what you have.", "Equipment from your connected training profile.")}<div class="equipment-grid">${profile.equipment?.length ? profile.equipment.map((e3) => `<section class="card"><span class="pill">Available</span><h2 style="margin-top:20px">${escape2(e3.name)}</h2><p class="muted">${escape2(e3.quantity ?? "")} ${e3.quantity ? "\xD7 " : ""}${escape2(e3.load ?? "")} ${escape2(e3.unit ?? "")}</p></section>`).join("") : '<div class="empty">No equipment saved yet.</div>'}</div><p class="help" style="margin-top:25px">Profile editing and equipment-based exercise suggestions are coming in a later slice. Custom workouts can currently include any exercise.</p>`;
+  else if (route === "equipment") html = `${heading("Your setup", "Work with what you have.", "Equipment from your connected training profile.")}<div class="equipment-grid">${profile.equipment?.length ? profile.equipment.map((e3) => `<section class="card"><span class="pill">Available</span><h2 style="margin-top:20px">${escape3(e3.name)}</h2><p class="muted">${escape3(e3.quantity ?? "")} ${e3.quantity ? "\xD7 " : ""}${escape3(e3.load ?? "")} ${escape3(e3.unit ?? "")}</p></section>`).join("") : '<div class="empty">No equipment saved yet.</div>'}</div><p class="help" style="margin-top:25px">Profile editing and equipment-based exercise suggestions are coming in a later slice. Custom workouts can currently include any exercise.</p>`;
   else html = home();
   app.innerHTML = html;
+  media.hydrate();
   document.querySelector(".bottom-nav").hidden = route === "session" || route === "review";
   if (busy || feedbackDraft?.pending && route === "feedback" || builderIntent && route === "build" || session?.pending && route === "review") {
     app.querySelectorAll("input,select,textarea").forEach((e3) => e3.disabled = true);
@@ -6430,7 +6710,42 @@ app.addEventListener("click", async (event) => {
   const { action, id, e: e3, s: s2 } = button.dataset;
   errorText = "";
   try {
-    if (action === "resume-feedback") navigate("feedback");
+    if (action === "routines") {
+      routines = (await rpc("list_routines")).routines;
+      navigate("routines");
+    } else if (action === "analytics") navigate("analytics");
+    else if (action === "routine-next") {
+      const result = await rpc("get_next_workout", { id });
+      if (result.workout) navigate("workout/" + result.workout.id);
+      else toast("No available workouts in this routine.");
+    } else if (action === "routine-edit") {
+      routineEditId = id;
+    } else if (action === "favorite" || action === "promote") {
+      const { id: wid, revision, updatedAt, ...w2 } = await rpc("get_workout", { id });
+      if (action === "favorite") w2.favorite = !w2.favorite;
+      else w2.reuse = "reusable";
+      await rpc("update_workout", { id: wid, expectedRevision: revision, operationId: crypto.randomUUID(), workout: w2 });
+      await refresh();
+    } else if (action === "supplement") {
+      if (session) {
+        toast("Finish the current session first.");
+        return;
+      }
+      supplementParent = button.dataset.parent;
+      await begin(await rpc("get_workout", { id }));
+      if (session?.metadata) {
+        session.metadata.parentWorkoutId = supplementParent;
+        supplementParent = null;
+      }
+    } else if (action === "carry-load") {
+      carryLoad(session);
+      toast("Resistance copied to remaining sets of this exercise.");
+    } else if (action === "weight-up" || action === "weight-down") {
+      const step = session.queue[session.index];
+      step.entry ??= clone(step.target);
+      step.entry.load = Math.max(0, Math.min(1e4, (step.entry.load ?? 0) + (action === "weight-up" ? 1 : -1) * (session.weightIncrement ?? 2.5)));
+      step.entry.unit ??= "lb";
+    } else if (action === "resume-feedback") navigate("feedback");
     else if (action === "edit-feedback" || action === "reload-feedback") {
       if (action === "edit-feedback" && feedbackDraft) {
         navigate("feedback");
@@ -6515,21 +6830,20 @@ app.addEventListener("click", async (event) => {
     } else if (action === "begin-timer") {
       await soundUnlock();
       restored = false;
-      startTimer(session, "exercise", session.queue[session.index].target.seconds, Date.now());
+      beginActive(session, Date.now());
+      if (!session.timer) toast("Enable pacing or enter a timed duration to start a timer.");
     } else if (action === "toggle-timer") {
       await soundUnlock();
       restored = false;
       if (session.timer.running) pauseTimer(session, Date.now());
       else resumeTimer(session, Date.now());
-    } else if (action === "add-rest") {
-      const t2 = session.timer;
-      t2.remaining = remaining(t2, Date.now()) + 15;
-      if (t2.running) t2.deadline = Date.now() + t2.remaining * 1e3;
-    } else if (action === "skip-rest") afterRest(session, Date.now());
+    } else if (action === "add-rest") extendTimer(session, 15, Date.now());
+    else if (action === "skip-rest") afterRest(session, Date.now());
     else if (action === "skip-set") {
       skipSet(session);
     } else if (action === "finish-early") {
       pauseTimer(session, Date.now());
+      session.endedAt = (/* @__PURE__ */ new Date()).toISOString();
       navigate("review");
     }
   } catch (e4) {
@@ -6545,6 +6859,37 @@ app.addEventListener("click", async (event) => {
 app.addEventListener("input", (event) => {
   const el = event.target, d2 = el.dataset;
   if (busy) return;
+  if (d2.filter) {
+    if (d2.filter === "kind") libraryFilter = el.value;
+    else collectionFilter = el.value;
+    render();
+    return;
+  }
+  if (d2.builderSetTiming !== void 0) {
+    const target = builder.exercises[d2.e].sets[d2.s].timing ??= {};
+    if (el.value === "") delete target[d2.key];
+    else target[d2.key] = Number(el.value);
+    persist();
+    return;
+  }
+  if (d2.timing || d2.sessionTiming || d2.setTiming) {
+    const key = d2.timing ?? d2.sessionTiming ?? d2.setTiming;
+    let target;
+    if (d2.timing) target = builder.timing ??= {};
+    else if (d2.sessionTiming) target = session.timing ??= {};
+    else {
+      const step = session.queue[session.index];
+      step.entry ??= clone(step.target);
+      target = step.entry.timing ??= {};
+    }
+    if (el.value === "") delete target[key];
+    else target[key] = Math.max(key === "repSeconds" ? 0.1 : 0, Math.min(3600, Number(el.value)));
+    persist();
+    const label = $2("#remaining-estimate");
+    if (label) label.textContent = minutes(estimateRemaining(session, Date.now()).seconds);
+    return;
+  }
+  if (d2.setting) return;
   if (d2.feedback) {
     if (session?.pending && d2.feedback.startsWith("session.") || feedbackDraft?.pending && d2.feedback.startsWith("saved.")) return;
     const [scope, ...path] = d2.feedback.split(".");
@@ -6557,17 +6902,22 @@ app.addEventListener("input", (event) => {
     return;
   }
   if ($2("#builder-form") && builder && !builderIntent) {
-    if (el.name) builder[el.name] = el.value;
+    if (el.name === "collections") builder.collections = el.value.split(",").map((v2) => v2.trim()).filter(Boolean);
+    else if (el.name === "contextName" || el.name === "contextEquipment") {
+      builder.equipmentContext ??= { name: "", equipment: [] };
+      if (el.name === "contextName") builder.equipmentContext.name = el.value;
+      else builder.equipmentContext.equipment = el.value.split(",").map((v2) => v2.trim()).filter(Boolean);
+    } else if (el.name) builder[el.name] = el.value;
     else if (d2.field) {
       const target = d2.s !== void 0 ? builder.exercises[d2.e].sets[d2.s] : builder.exercises[d2.e];
-      target[d2.field] = ["reps", "seconds", "load", "targetRepsInReserve"].includes(d2.field) ? el.value === "" ? null : Number(el.value) : d2.field === "unit" ? el.value || null : el.value;
+      target[d2.field] = ["reps", "seconds", "load", "targetRepsInReserve", "bandLevel"].includes(d2.field) ? el.value === "" ? null : Number(el.value) : d2.field === "unit" ? el.value || null : el.value;
     }
   } else if ($2("#set-form") && session) {
     const step = session.queue[session.index];
     step.entry ??= { ...clone(step.target) };
-    step.entry[el.name] = el.name === "unit" ? el.value || null : el.value === "" ? null : Number(el.value);
+    if (el.name) step.entry[el.name] = ["unit", "loadMeaning", "bandId"].includes(el.name) ? el.value || null : el.value === "" ? null : Number(el.value);
   } else if ($2("#review-form") && session && !session.pending) {
-    if (d2.review !== void 0) session.queue[d2.review].actual[d2.field] = ["reps", "seconds", "load", "targetRepsInReserve"].includes(d2.field) ? el.value === "" ? null : Number(el.value) : d2.field === "unit" ? el.value || null : el.value;
+    if (d2.review !== void 0) session.queue[d2.review].actual[d2.field] = ["reps", "seconds", "load", "targetRepsInReserve", "bandLevel"].includes(d2.field) ? el.value === "" ? null : Number(el.value) : d2.field === "unit" ? el.value || null : el.value;
     else if (el.name) session[el.name] = el.value;
   }
   persist();
@@ -6587,7 +6937,20 @@ app.addEventListener("submit", async (event) => {
   errorText = "";
   const form = event.target;
   try {
-    if (form.id === "feedback-form") {
+    if (form.id === "analytics-form") {
+      const values = new FormData(form);
+      analytics = await rpc("get_training_analytics", { from: values.get("from"), to: values.get("to") });
+    } else if (form.id === "routine-form") {
+      const entries = [...form.querySelectorAll("[data-routine-order]")].filter((el) => el.value !== "").sort((a2, b2) => Number(a2.value) - Number(b2.value));
+      if (new Set(entries.map((el) => el.value)).size !== entries.length) throw Error("Use distinct order numbers.");
+      const id = form.elements.id.value;
+      if (!routineIntent) routineIntent = { name: id ? "update_routine" : "create_routine", args: { operationId: crypto.randomUUID(), ...id ? { id, expectedRevision: Number(form.elements.revision.value) } : {}, routine: { name: form.elements.name.value, workoutIds: entries.map((el) => el.name) } } };
+      await rpc(routineIntent.name, routineIntent.args);
+      routineIntent = null;
+      routineEditId = null;
+      routines = (await rpc("list_routines")).routines;
+      toast("Routine saved");
+    } else if (form.id === "feedback-form") {
       if (!feedbackDraft || feedbackDraft.conflict) return;
       feedbackDraft.pending ??= { id: feedbackDraft.original.id, expectedRevision: feedbackDraft.original.revision, operationId: crypto.randomUUID(), patch: feedbackDiff(feedbackDraft.original, feedbackDraft.workout) };
       persist();
@@ -6616,15 +6979,9 @@ app.addEventListener("submit", async (event) => {
       navigate("workout/" + receipt.id);
       toast("Workout plan saved");
     } else if (form.id === "set-form") {
-      const values = new FormData(form), step = session.queue[session.index], actual = clone(step.target);
-      if (step.entry) {
-        for (const key of ["repsInReserve", "notes"]) if (Object.hasOwn(step.entry, key)) actual[key] = step.entry[key];
-      }
-      actual.reps = values.get("reps") === "" ? null : Number(values.get("reps"));
-      actual.load = values.get("load") === "" ? null : Number(values.get("load"));
-      actual.unit = values.get("unit") || null;
+      const step = session.queue[session.index], actual = clone(step.entry ?? step.target);
       if (actual.load !== null && !actual.unit) throw Error("Choose lb or kg for the weight.");
-      if (actual.reps === null) throw Error("Enter the reps you completed, or skip this set.");
+      if (actual.reps == null && actual.seconds == null) throw Error("Enter actual reps or seconds, or skip this set.");
       await soundUnlock();
       finishSet(session, actual, Date.now());
       beep(true);
@@ -6676,27 +7033,18 @@ window.addEventListener("hashchange", () => {
   syncWake();
 });
 document.addEventListener("visibilitychange", () => {
-  if (document.hidden && session) {
-    pauseTimer(session, Date.now());
-    persist();
-  }
+  if (document.hidden && session) persist();
   syncWake();
 });
 window.addEventListener("pagehide", () => {
-  if (session) {
-    pauseTimer(session, Date.now());
-    persist();
-  }
+  if (session) persist();
 });
 setInterval(() => {
   if (!session?.timer?.running) return;
-  const result = tick(session, Date.now());
+  const result = tick(session, Date.now(), !document.hidden);
   const t2 = session.timer;
   if (result) {
-    if (result === "suspended") {
-      toast("Timer paused while the browser was inactive. Resume when ready.");
-      restored = true;
-    } else beep(true);
+    if (!document.hidden) beep(true);
     persist();
     render();
     syncWake();
@@ -6709,6 +7057,15 @@ setInterval(() => {
       beep();
     }
     if (n2 > 3) lastBeep = -1;
+    if (session.paced && t2.kind === "exercise" && !document.hidden) {
+      const beat = Math.floor(((t2.duration ?? 0) - remaining(t2, Date.now())) / currentTiming(session).repSeconds);
+      if (beat !== t2.lastBeat) {
+        if (t2.lastBeat !== void 0) beep();
+        t2.lastBeat = beat;
+      }
+    }
+    const label = $2("#remaining-estimate");
+    if (label) label.textContent = minutes(estimateRemaining(session, Date.now()).seconds);
     t2.remaining = remaining(t2, Date.now());
   }
 }, 150);
@@ -6716,7 +7073,7 @@ var authConfig;
 function connectionScreen(message = "") {
   document.querySelector(".bottom-nav").hidden = true;
   $2("#sign-out").hidden = true;
-  app.innerHTML = `<div class="narrow sign-in"><div class="eyebrow">Runtime Ready \xB7 Training Companion</div><h1>Your space to<br>get stronger.</h1><p class="muted">Plan a workout, log what you did, and pick up where you left off.</p>${message ? `<p class="notice" role="status">${escape2(message)}</p>` : ""}${authConfig?.preview ? '<div class="card"><h2>Try a sample training space</h2><p class="help">Two separate accounts with sample workouts. Changes stay on this computer.</p><div class="actions"><button data-login="sample-a">Open Alex\u2019s space</button><button class="secondary" data-login="sample-b">Open Sam\u2019s space</button></div></div>' : `<button id="sign-in" ${authConfig?.clientId ? "" : "disabled"}>Sign in to your training space \u2192</button>`}<p class="help">Your workouts are private to your account.</p></div>`;
+  app.innerHTML = `<div class="narrow sign-in"><div class="eyebrow">Runtime Ready \xB7 Training Companion</div><h1>Your space to<br>get stronger.</h1><p class="muted">Plan a workout, log what you did, and pick up where you left off.</p>${message ? `<p class="notice" role="status">${escape3(message)}</p>` : ""}${authConfig?.preview ? '<div class="card"><h2>Try a sample training space</h2><p class="help">Two separate accounts with sample workouts. Changes stay on this computer.</p><div class="actions"><button data-login="sample-a">Open Alex\u2019s space</button><button class="secondary" data-login="sample-b">Open Sam\u2019s space</button></div></div>' : `<button id="sign-in" ${authConfig?.clientId ? "" : "disabled"}>Sign in to your training space \u2192</button>`}<p class="help">Your workouts are private to your account.</p></div>`;
   app.querySelectorAll("[data-login]").forEach((button) => button.onclick = () => signIn(button.dataset.login).catch((e3) => toast(e3.message)));
   if ($2("#sign-in")) $2("#sign-in").onclick = () => signIn().catch((e3) => toast(e3.message));
 }
@@ -6772,6 +7129,7 @@ $2("#sign-out").onclick = async () => {
   profile = null;
   workouts = [];
   library.clear();
+  media.clear();
   storageKey = "";
   await syncWake();
   connectionScreen();

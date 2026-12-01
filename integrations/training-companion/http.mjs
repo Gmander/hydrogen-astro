@@ -1,3 +1,4 @@
+import {MAX_MEDIA_REQUEST} from './media.mjs';
 import { AppError, audience, issuer, metadataPath, scopes, tools } from './service.mjs';
 export const json = (value, status = 200, headers = {}) => Response.json(value, { status, headers: {
   'Cache-Control': 'no-store', 'X-Content-Type-Options': 'nosniff', 'Referrer-Policy': 'no-referrer', ...headers,
@@ -10,11 +11,11 @@ async function readJSON(request) {
   while (true) {
     const { done, value } = await reader.read(); if (done) break;
     size += value.length;
-    if (size > 150_000) { await reader.cancel(); throw new AppError(413, 'request_limit', 'Workout request is too large.'); }
+    if (size > MAX_MEDIA_REQUEST) { await reader.cancel(); throw new AppError(413, 'request_limit', 'Workout request is too large.'); }
     chunks.push(value);
   }
-  try { return JSON.parse(Buffer.concat(chunks).toString('utf8')); }
-  catch { throw new AppError(400, 'invalid_json', 'Invalid JSON.'); }
+  try { return {value:JSON.parse(Buffer.concat(chunks).toString('utf8')),size}; }
+  catch { if(size>150_000)throw new AppError(413,'request_limit','Request is too large.');throw new AppError(400, 'invalid_json', 'Invalid JSON.'); }
 }
 export function createHandler({ authenticate, run, activate, origin, clientId = '', preview = false }) {
   const challenge = { 'WWW-Authenticate': `Bearer resource_metadata="${origin}${metadataPath}"` };
@@ -33,7 +34,9 @@ export function createHandler({ authenticate, run, activate, origin, clientId = 
       if (request.method !== 'POST') return json({ error: 'Use POST.' }, 405, { Allow: 'POST' });
       const browserCall = path === '/api/training/operation';
       if (browserCall && request.headers.get('origin') !== origin) throw new AppError(403, 'origin_denied', 'Same-origin request required.');
-      const body = await readJSON(request);
+      const {value:body,size}=await readJSON(request);
+      const operationName=browserCall?body?.name:body?.params?.name;
+      if(operationName!=='create_exercise_image'&&size>150_000)throw new AppError(413,'request_limit','Workout request is too large.');
       if (browserCall) {
         if (!body || typeof body !== 'object' || Array.isArray(body) || Object.keys(body).some(k => !['name', 'arguments'].includes(k))) throw new AppError(400, 'invalid_request', 'Invalid operation.');
         if (body.name !== 'get_profile' && request.headers.get('x-training-athlete') !== identity.athleteId) throw new AppError(403, 'account_changed', 'Your account changed. Reload before continuing.');
@@ -51,6 +54,7 @@ export function createHandler({ authenticate, run, activate, origin, clientId = 
       if (body.method !== 'tools/call') return json({ jsonrpc: '2.0', id: body.id, error: { code: -32601, message: 'Method not found.' } });
       try {
         const result = await run(identity, body.params?.name, body.params?.arguments ?? {});
+        if(body.params?.name==='get_exercise_image'){const {dataUrl,...metadata}=result;return reply({content:[{type:'image',mimeType:result.mimeType,data:dataUrl.slice(dataUrl.indexOf(',')+1)},{type:'text',text:JSON.stringify(metadata)}],structuredContent:metadata,isError:false});}
         return reply({ content: [{ type: 'text', text: JSON.stringify(result) }], structuredContent: result, isError: false });
       } catch (e) {
         const result = e instanceof AppError ? { error: e.message, code: e.code, status: e.status } : { error: 'Storage unavailable. Retry with the same operation ID.', code: 'unavailable', status: 503 };

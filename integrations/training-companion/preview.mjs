@@ -52,7 +52,7 @@ async function route(request) {
 const server = http.createServer(async (req, res) => {
   try {
     const chunks = []; let size = 0;
-    for await (const chunk of req) { size += chunk.length; if (size > 150_000) { res.writeHead(413); res.end(); return; } chunks.push(chunk); }
+    for await (const chunk of req) { size += chunk.length; if (size > 4_200_000) { res.writeHead(413); res.end(); return; } chunks.push(chunk); }
     const request = new Request(origin + req.url, { method: req.method, headers: req.headers,
       ...(['GET', 'HEAD'].includes(req.method) ? {} : { body: Buffer.concat(chunks) }) });
     const response = await route(request);

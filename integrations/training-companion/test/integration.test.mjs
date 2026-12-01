@@ -173,9 +173,10 @@ test('private exercise search, duplicate aliases, revisions, scope and receipt i
  assert.equal((await call('create_exercise',args,{token:await credential('sample-a',{scope:'read:training'})})).status,403);
  const other=(await call('create_exercise',args,{user:'b'})).data;assert.notEqual(other.id,receipt.id);assert.equal(other.replayed,undefined);
  const update={id:receipt.id,expectedRevision:1,operationId:randomUUID(),exercise:{...args.exercise,instructions:'Updated synthetic guidance.'}};
- const concurrent=await Promise.all([call('update_exercise',update),call('update_exercise',{...update,operationId:randomUUID()})]);
+ const requests=[update,{...update,operationId:randomUUID()}];
+ const concurrent=await Promise.all(requests.map(args=>call('update_exercise',args)));
  assert.deepEqual(concurrent.map(r=>r.status).sort(),[200,409]);
- assert.equal((await call('update_exercise',update)).data.replayed,true);
+ assert.equal((await call('update_exercise',requests[concurrent.findIndex(r=>r.status===200)])).data.replayed,true);
  const member=await store.get(identityKey('sample-a'));await store.put(identityKey('sample-a'),{...member.data,active:false},member.etag);
  assert.equal((await call('create_exercise',args)).status,403);
 });
@@ -211,7 +212,7 @@ test('captioned raster media validation, pagination and MCP discovery are bounde
  const page=(await call('search_exercises',{limit:1})).data;assert.equal(page.nextOffset,1);
  const second=(await call('search_exercises',{limit:1,offset:page.nextOffset})).data;assert.equal(second.nextOffset,null);assert.notEqual(page.exercises[0].id,second.exercises[0].id);
  const response=await handler(new Request(origin+'/api/training/mcp',{method:'POST',headers:{authorization:tokens.a,'content-type':'application/json'},body:JSON.stringify({jsonrpc:'2.0',id:1,method:'tools/list'})}));
- const metadata=(await response.json()).result.tools;assert.equal(metadata.length,11);
+ const metadata=(await response.json()).result.tools;assert.equal(metadata.length,18);
  assert.deepEqual(metadata.find(t=>t.name==='search_exercises').inputSchema.required,[]);
  assert.equal(metadata.find(t=>t.name==='create_exercise').annotations.readOnlyHint,false);
  assert.ok(metadata.find(t=>t.name==='create_workout').inputSchema.properties.workout.properties.exercises.items.properties.guidance);
@@ -302,8 +303,8 @@ test('competing feedback writes cannot silently overwrite another report',async 
 });
 
 test('timed completion, skipped work and old drafts never fabricate RIR or feedback',async()=>{
- const {createSession,startTimer,tick,skipSet,completedWorkout}=await import('../ui/session.js');
+ const {createSession,startTimer,tick,finishSet,skipSet,completedWorkout}=await import('../ui/session.js');
  const plan=structuredClone(sampleWorkout);plan.exercises[0].sets[0].seconds=1;plan.exercises[0].sets[0].targetRepsInReserve=2;
- const s=createSession(plan,'2026-11-29');delete s.feedback;delete s.exerciseFeedback;startTimer(s,'exercise',1,0);assert.equal(tick(s,1000),'set-ended');
+ const s=createSession(plan,'2026-11-29');delete s.feedback;delete s.exerciseFeedback;startTimer(s,'exercise',1,0);assert.equal(tick(s,1000),'confirmation-required');assert.equal(s.queue[0].actual,null);finishSet(s,{...s.queue[0].target,reps:null},1000);
  skipSet(s);const saved=completedWorkout(s);assert.equal(saved.exercises.length,1);assert.equal(saved.exercises[0].sets[0].reps,null);assert.equal(saved.exercises[0].sets[0].repsInReserve,undefined);assert.equal(saved.feedback,undefined);assert.equal(saved.exercises[0].sets[0].prescription.targetRepsInReserve,2);
 });
