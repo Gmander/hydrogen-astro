@@ -1,16 +1,9 @@
 {
   "main": [
-    {
-      "name": "All Posts",
-      "url": "/"
-    },
-    {
-      "name": "Contact",
-      "url": "/contact"
-    },
-    {
-      "name": "Elements",
-      "url": "/elements"
-    }
+    { "name": "Services", "url": "/#services" },
+    { "name": "Our Work", "url": "/#work" },
+    { "name": "Pricing", "url": "/#pricing" },
+    { "name": "ROI Calculator", "url": "/#roi" },
+    { "name": "Contact", "url": "/#contact" }
   ]
 }

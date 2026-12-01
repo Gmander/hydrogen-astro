@@ -1,0 +1,134 @@
+---
+import Brand from "../components/consultancy/Brand.astro";
+import { business, navigation, legalLinks } from "../data/consultancy";
+import "../styles/consultancy.css";
+interface Props {
+  title?: string;
+  description?: string;
+}
+const {
+  title = "Runtime Ready — AI & Software Engineering",
+  description = business.description,
+} = Astro.props;
+const canonical = new URL(Astro.url.pathname, "https://runtimeready.com").href;
+---
+
+<!doctype html>
+<html lang="en">
+  <head>
+    <meta charset="UTF-8" />
+    <meta name="viewport" content="width=device-width, initial-scale=1" />
+    <meta name="theme-color" content="#17212b" />
+    <title>{title}</title>
+    <meta name="description" content={description} />
+    <link rel="canonical" href={canonical} />
+    <link
+      rel="icon"
+      href="/favicon.ico?v=rr-b1"
+      sizes="16x16 32x32 48x48 256x256"
+    />
+    <link rel="icon" type="image/svg+xml" href="/favicon.svg?v=rr-b1" />
+    <link
+      rel="apple-touch-icon"
+      sizes="180x180"
+      href="/apple-touch-icon.png?v=rr-b1"
+    />
+    <meta property="og:title" content={title} />
+    <meta property="og:description" content={description} />
+    <meta property="og:site_name" content="Runtime Ready" />
+    <meta property="og:type" content="website" />
+    <meta property="og:url" content={canonical} />
+    <meta
+      property="og:image"
+      content="https://runtimeready.com/images/runtime-ready-social.png"
+    />
+    <meta property="og:image:width" content="1200" />
+    <meta property="og:image:height" content="630" />
+    <meta
+      property="og:image:alt"
+      content="Runtime Ready. Bridging the gap between AI and business."
+    />
+    <meta name="twitter:card" content="summary_large_image" />
+    <meta name="twitter:title" content={title} />
+    <meta name="twitter:description" content={description} />
+    <meta
+      name="twitter:image"
+      content="https://runtimeready.com/images/runtime-ready-social.png"
+    />
+  </head>
+  <body>
+    <a class="skip-link" href="#main-content">Skip to content</a>
+    <header class="site-header">
+      <div class="rr-container header-inner">
+        <Brand />
+        <button
+          class="menu-toggle"
+          type="button"
+          aria-expanded="false"
+          aria-controls="site-navigation"
+          >Menu <span aria-hidden="true">+</span></button
+        >
+        <nav id="site-navigation" aria-label="Main navigation">
+          {navigation.map((item) => <a href={item.href}>{item.label}</a>)}
+          <a class="button button-small" href="/#contact">Let's talk</a>
+        </nav>
+      </div>
+    </header>
+    <main id="main-content"><slot /></main>
+    <footer class="site-footer">
+      <div class="rr-container">
+        <div class="footer-main">
+          <div><Brand compact /><p>Optimize. Connect. Build.</p></div>
+          <nav aria-label="Footer navigation">
+            {
+              navigation
+                .filter((item) => item.label !== "ROI Calculator")
+                .map((item) => <a href={item.href}>{item.label}</a>)
+            }
+            {legalLinks.map((item) => <a href={item.href}>{item.label}</a>)}
+          </nav>
+        </div>
+        <div class="footer-bottom">
+          <span>© {new Date().getFullYear()} Runtime Ready</span><span
+            >Independent thinking. Practical engineering.</span
+          >
+        </div>
+      </div>
+    </footer>
+    <script>
+      const header = document.querySelector(".site-header");
+      const toggle = document.querySelector<HTMLButtonElement>(".menu-toggle");
+      const nav = document.querySelector<HTMLElement>("#site-navigation");
+      if (header && toggle && nav) {
+        document.documentElement.classList.add("js");
+        const close = () => {
+          toggle.setAttribute("aria-expanded", "false");
+          nav.classList.remove("is-open");
+        };
+        toggle.addEventListener("click", () => {
+          const open = toggle.getAttribute("aria-expanded") !== "true";
+          toggle.setAttribute("aria-expanded", String(open));
+          nav.classList.toggle("is-open", open);
+        });
+        nav.addEventListener("click", (event) => {
+          if ((event.target as Element).closest("a")) close();
+        });
+        document.addEventListener("keydown", (event) => {
+          if (
+            event.key === "Escape" &&
+            toggle.getAttribute("aria-expanded") === "true"
+          ) {
+            close();
+            toggle.focus();
+          }
+        });
+        document.addEventListener("click", (event) => {
+          if (!header.contains(event.target as Node)) close();
+        });
+        window
+          .matchMedia("(min-width: 1040px)")
+          .addEventListener("change", close);
+      }
+    </script>
+  </body>
+</html>

@@ -9,7 +9,8 @@
     "dev": "astro dev",
     "build": "astro build",
     "preview": "astro preview",
-    "format": "prettier -w ./src"
+    "format": "prettier -w ./src",
+    "test:roi": "node --test tests/roi.test.mjs"
   },
   "dependencies": {
     "@astrojs/mdx": "^2.1.1",

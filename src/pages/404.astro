@@ -1,23 +1,20 @@
 ---
-import Base from "@/layouts/Base.astro";
+import Consultancy from "../layouts/Consultancy.astro";
 ---
 
-<Base title="Page Not Found">
-  <section class="section-sm text-center">
-    <div class="container">
-      <div class="row justify-center">
-        <div class="sm:col-10 md:col-8 lg:col-6">
-          <span class="text-[8rem] block font-bold text-dark"> 404 </span>
-          <h1 class="h2 mb-4">Page not found</h1>
-          <div class="content">
-            <p>
-              The page you are looking for might have been removed, had its name
-              changed, or is temporarily unavailable.
-            </p>
-          </div>
-          <a href="/" class="btn btn-primary mt-8">Back to home</a>
-        </div>
-      </div>
+<Consultancy
+  title="Page not found — Runtime Ready"
+  description="This page could not be found. Explore Runtime Ready's AI and software engineering services."
+>
+  <section class="section">
+    <div class="rr-container">
+      <p class="eyebrow">Page not found</p>
+      <h1 style="margin-top:24px">Let's get you<br />back on track.</h1>
+      <p style="margin-block:24px;color:var(--muted)">
+        This page may have moved. Our services, selected work and pricing are on
+        the homepage.
+      </p>
+      <a class="button" href="/">Explore Runtime Ready</a>
     </div>
   </section>
-</Base>
+</Consultancy>

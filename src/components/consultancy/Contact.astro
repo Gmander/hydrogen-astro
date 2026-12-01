@@ -1,0 +1,34 @@
+---
+import { business } from "../../data/consultancy";
+---
+
+<section
+  class="section contact-section"
+  id="contact"
+  aria-labelledby="contact-title"
+>
+  <div class="rr-container contact-inner">
+    <div>
+      <p class="eyebrow">Start a conversation</p><h2 id="contact-title">
+        Let's solve something<br />worth solving.
+      </h2>
+    </div>
+    <div class="contact-copy">
+      <p>
+        Whether you're looking to improve an existing AI system, connect your
+        business tools, build custom software or get an independent technical
+        perspective, we'd love to understand what you're working on.
+      </p>
+      <a class="button button-light" href={business.consultationHref}
+        >Book an introductory consultation</a
+      >
+      <p class="contact-note">
+        Free · 30 minutes · No obligation<br />Email us to arrange a time that
+        works for you.
+      </p>
+      <a class="email-link" href={`mailto:${business.email}`}
+        >{business.email}</a
+      >
+    </div>
+  </div>
+</section>

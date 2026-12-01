@@ -19,7 +19,7 @@
   },
   "params": {
     "contact_form_action": "#",
-    "copyright": "Copyright © 2024 a site by [gmander](https://github.com/Gmander.com)"
+    "copyright": "Copyright © 2026 Runtime Ready"
   },
   "disqus": {
     "enable": true,
@@ -27,8 +27,8 @@
     "settings": {}
   },
   "metadata": {
-    "meta_author": "Gmander",
-    "meta_image": "/images/og-image.png",
-    "meta_description": "astro and tailwind boilerplate"
+    "meta_author": "Runtime Ready",
+    "meta_image": "/images/runtime-ready-social.png",
+    "meta_description": "AI optimization, intelligent integrations, custom software engineering and independent technical consulting."
   }
 }

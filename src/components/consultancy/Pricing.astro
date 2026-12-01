@@ -1,0 +1,106 @@
+---
+import {
+  consulting,
+  implementations,
+  managedServices,
+} from "../../data/consultancy";
+---
+
+<section
+  class="section pricing-section"
+  id="pricing"
+  aria-labelledby="pricing-title"
+>
+  <div class="rr-container">
+    <div class="section-intro">
+      <div>
+        <p class="eyebrow">Clear starting points</p><h2 id="pricing-title">
+          Expertise, with a<br />clear scope.
+        </h2>
+      </div>
+      <p>
+        Start with a conversation, an independent assessment or a defined
+        project. Every implementation is scoped individually. All prices in USD.
+      </p>
+    </div>
+    <div class="project-pricing">
+      <div class="price-list">
+        <p class="pricing-type">Consulting & assessments</p>
+        <h3>Clarity before commitment.</h3>
+        <dl>
+          {
+            consulting.map((item) => (
+              <div>
+                <>
+                  <dt>
+                    {item.name}
+                    {item.note && <span class="price-note">{item.note}</span>}
+                  </dt>
+                  <dd>{item.price}</dd>
+                </>
+              </div>
+            ))
+          }
+        </dl>
+      </div>
+      <div class="price-list">
+        <p class="pricing-type">One-time implementations</p>
+        <h3>Built around your business.</h3>
+        <dl>
+          {
+            implementations.map((item) => (
+              <div>
+                <>
+                  <dt>{item.name}</dt>
+                  <dd>{item.price}</dd>
+                </>
+              </div>
+            ))
+          }
+        </dl>
+        <p class="pricing-footnote">
+          Fixed-price projects are quoted after discovery, with agreed
+          deliverables and a defined scope.
+        </p>
+      </div>
+    </div>
+    <div class="managed-heading">
+      <div>
+        <p class="pricing-type">Recurring managed services</p><h3>
+          Support for what comes next.
+        </h3>
+      </div><p>Monthly services, agreed around your needs.</p>
+    </div>
+    <div class="managed-grid">
+      {
+        managedServices.map((service) => (
+          <article class="managed-plan">
+            <h4>{service.name}</h4>
+            <p class="monthly-price">
+              <>
+                <span class="from">From</span>
+                <strong>{service.price}</strong>
+                <span>/month</span>
+              </>
+            </p>
+            <ul>
+              {service.features.map((item) => (
+                <li>{item}</li>
+              ))}
+            </ul>
+          </article>
+        ))
+      }
+    </div>
+    <div class="pricing-notes">
+      <p>
+        Third-party licensing, significant infrastructure usage and additional
+        development may be billed separately.
+      </p>
+      <p>
+        Support scope, service limits and response expectations are agreed
+        individually.
+      </p>
+    </div>
+  </div>
+</section>

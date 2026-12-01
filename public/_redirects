@@ -1,1 +1,7 @@
 /quasar/*   https://quasar-app.netlify.app/:splat   200
+
+# Retired personal blog and starter pages
+/elements       /          301
+/posts/*        /#work     301
+/categories/*   /#work     301
+/page/*         /          301

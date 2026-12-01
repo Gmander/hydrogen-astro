@@ -1,0 +1,236 @@
+---
+import {
+  ROI_DEFAULTS,
+  ROI_LIMITS,
+  calculateRoi,
+  formatMoney,
+  formatNumber,
+  formatPercent,
+  formatPayback,
+} from "../../lib/roi.mjs";
+const result = calculateRoi();
+const fields = [
+  {
+    key: "weeklyHours",
+    label: "Weekly hours on the process",
+    unit: "hours",
+    step: "0.5",
+    hint: "Total across the people involved.",
+  },
+  {
+    key: "hourlyCost",
+    label: "Fully loaded hourly cost",
+    unit: "USD",
+    step: "1",
+    hint: "Include salary, benefits and overhead.",
+  },
+  {
+    key: "automationPercentage",
+    label: "Manual work eliminated",
+    unit: "%",
+    step: "1",
+    hint: "An estimate between 0% and 100%.",
+  },
+  {
+    key: "operatingWeeks",
+    label: "Operating weeks per year",
+    unit: "weeks",
+    step: "1",
+    hint: "Allow for downtime; up to 52 weeks.",
+  },
+  {
+    key: "implementationCost",
+    label: "One-time implementation cost",
+    unit: "USD",
+    step: "100",
+    hint: "The initial cost to deliver the solution.",
+  },
+  {
+    key: "monthlyServiceCost",
+    label: "Monthly ongoing service cost",
+    unit: "USD",
+    step: "1",
+    hint: "Include expected ongoing operating costs.",
+  },
+];
+---
+
+<section class="section roi-section" id="roi" aria-labelledby="roi-title">
+  <div class="rr-container">
+    <div class="section-intro">
+      <div>
+        <p class="eyebrow">Explore the potential</p><h2 id="roi-title">
+          What is your<br />team’s time worth?
+        </h2>
+      </div>
+      <p>
+        A useful starting point for a business conversation. Adjust the
+        assumptions to estimate the value of reducing manual work.
+      </p>
+    </div>
+    <div class="calculator" data-roi-calculator>
+      <form class="calculator-inputs" aria-label="ROI assumptions">
+        <div class="calculator-heading">
+          <h3>Your assumptions</h3><button type="reset" class="text-button"
+            >Reset defaults</button
+          >
+        </div>
+        <div class="input-grid">
+          {
+            fields.map((field) => (
+              <div class="input-field">
+                <label for={field.key}>{field.label}</label>
+                <div class="number-input">
+                  <>
+                    <input
+                      id={field.key}
+                      name={field.key}
+                      type="number"
+                      inputmode="decimal"
+                      min="0"
+                      max={ROI_LIMITS[field.key]}
+                      step="any"
+                      value={ROI_DEFAULTS[field.key]}
+                      required
+                      aria-describedby={field.key + "-hint roi-input-error"}
+                    />
+                    <span aria-hidden="true">{field.unit}</span>
+                  </>
+                </div>
+                <p id={field.key + "-hint"}>{field.hint}</p>
+              </div>
+            ))
+          }
+        </div>
+        <p class="input-error" id="roi-input-error" role="status" hidden>
+          Enter a number in every field. Values must be nonnegative, work
+          eliminated no more than 100%, and operating weeks no more than 52.
+          Showing the last valid estimate.
+        </p>
+        <p class="calculator-local">
+          All estimates are calculated in your browser. Your inputs are not sent
+          to us.
+        </p>
+      </form>
+      <div class="calculator-results" aria-label="Estimated results">
+        <p class="eyebrow">Your first-year estimate</p>
+        <div class="primary-result">
+          <span>Net benefit</span><strong data-output="firstYearNetBenefit"
+            >{formatMoney(result.firstYearNetBenefit)}</strong
+          ><span data-benefit-note
+            >Recovered labor value, less first-year investment</span
+          >
+        </div>
+        <dl class="result-grid">
+          <div>
+            <dt>Annual recovered hours</dt><dd
+              data-output="annualRecoveredHours"
+            >
+              {formatNumber(result.annualRecoveredHours)}
+            </dd>
+          </div>
+          <div>
+            <dt>Annual recovered labor value</dt><dd
+              data-output="annualLaborValue"
+            >
+              {formatMoney(result.annualLaborValue)}
+            </dd>
+          </div>
+          <div>
+            <dt>First-year investment</dt><dd data-output="firstYearInvestment">
+              {formatMoney(result.firstYearInvestment)}
+            </dd>
+          </div>
+          <div>
+            <dt>Estimated payback</dt><dd data-output="paybackMonths">
+              {formatPayback(result.paybackMonths)}
+            </dd>
+          </div>
+          <div>
+            <dt>First-year ROI</dt><dd data-output="firstYearRoi">
+              {formatPercent(result.firstYearRoi)}
+            </dd>
+          </div>
+          <div>
+            <dt>Annual recurring cost</dt><dd data-output="annualRecurringCost">
+              {formatMoney(result.annualRecurringCost)}
+            </dd>
+          </div>
+        </dl>
+        <div
+          class="comparison"
+          aria-label="Recovered labor value compared with first-year investment"
+        >
+          <div>
+            <span>Recovered labor value</span><strong
+              data-output="annualLaborValue"
+              >{formatMoney(result.annualLaborValue)}</strong
+            >
+          </div>
+          <div class="bar-track" aria-hidden="true">
+            <span class="bar-value" style="width:100%"></span>
+          </div>
+          <div>
+            <span>Total first-year investment</span><strong
+              data-output="firstYearInvestment"
+              >{formatMoney(result.firstYearInvestment)}</strong
+            >
+          </div>
+          <div class="bar-track" aria-hidden="true">
+            <span
+              class="bar-investment"
+              style={`width:${(result.firstYearInvestment / result.annualLaborValue) * 100}%`}
+            ></span>
+          </div>
+        </div>
+        <p class="result-explanation" data-payback-note>
+          Payback uses monthly recovered labor value after ongoing costs.
+        </p>
+        <p
+          class="sr-only"
+          data-roi-announcement
+          role="status"
+          aria-live="polite"
+          aria-atomic="true"
+        >
+        </p>
+      </div>
+    </div>
+    <noscript
+      ><p class="input-error">
+        Enable JavaScript to adjust this calculator. The results shown use the
+        default assumptions.
+      </p></noscript
+    >
+    <details class="calculation-method">
+      <summary>How the estimate is calculated</summary>
+      <div>
+        <p>
+          Recovered hours = weekly hours × manual work eliminated × operating
+          weeks. Labor value = recovered hours × fully loaded hourly cost.
+        </p><p>
+          First-year investment = implementation cost + 12 months of service.
+          Net benefit = annual labor value − first-year investment. ROI = net
+          benefit ÷ first-year investment × 100.
+        </p><p>
+          Payback = implementation cost ÷ (annual labor value ÷ 12 − monthly
+          service cost). It assumes value is recovered evenly across the year.
+          Payback is not reached when monthly net benefit is zero or negative;
+          ROI is not applicable when investment is zero.
+        </p>
+      </div>
+    </details>
+    <p class="roi-disclaimer">
+      These estimates are illustrative. Recovered employee time represents
+      productive capacity and does not necessarily translate into direct cash
+      savings. Actual results depend on implementation, adoption, operating
+      costs and business conditions.
+    </p>
+    <a class="roi-cta" href="#contact"
+      >Let's explore what these savings could look like for your business.</a
+    >
+  </div>
+</section>
+<script>
+  import "../../scripts/roi-calculator";
+</script>

@@ -1,0 +1,65 @@
+---
+import { projects } from "../../data/consultancy";
+---
+
+<section class="section work-section" id="work" aria-labelledby="work-title">
+  <div class="rr-container">
+    <div class="section-intro">
+      <div>
+        <p class="eyebrow">Selected work</p><h2 id="work-title">
+          Engineering in practice.
+        </h2>
+      </div>
+      <p>
+        A closer look at the systems we build, the connections we make and the
+        problems we work through.
+      </p>
+    </div>
+    <div class="project-list">
+      {
+        projects.map((project) => (
+          <details class="project" id={project.slug}>
+            <summary>
+              <span class="project-name">
+                <>
+                  <span class="project-category">{project.category}</span>
+                  <span class="project-title">{project.title}</span>
+                </>
+              </span>
+              <span class="project-summary">{project.summary}</span>
+              <span class="expand-icon" aria-hidden="true">
+                +
+              </span>
+            </summary>
+            <div class="project-detail">
+              <p>{project.detail}</p>
+              <h3>Capabilities demonstrated</h3>
+              <ul class="tags">
+                {project.capabilities.map((item) => (
+                  <li>{item}</li>
+                ))}
+              </ul>
+              {project.technologies && (
+                <p>Technologies: {project.technologies.join(", ")}</p>
+              )}
+              {project.outcomes && (
+                <ul>
+                  {project.outcomes.map((item) => (
+                    <li>{item}</li>
+                  ))}
+                </ul>
+              )}
+              {project.image && <img {...project.image} loading="lazy" />}
+              {project.caseStudyHref && (
+                <a href={project.caseStudyHref}>Read the case study</a>
+              )}
+              {project.demoHref && (
+                <a href={project.demoHref}>Explore the demo</a>
+              )}
+            </div>
+          </details>
+        ))
+      }
+    </div>
+  </div>
+</section>

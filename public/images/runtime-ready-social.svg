@@ -1,0 +1,14 @@
+<svg xmlns="http://www.w3.org/2000/svg" width="1200" height="630" viewBox="0 0 1200 630">
+  <rect width="1200" height="630" fill="#17212b"/>
+  <path d="M850 0V630M1000 0V630M0 480H1200" stroke="#30414e"/>
+  <path d="M850 150H1000V330H1200" stroke="#efb49a" fill="none" stroke-width="2"/>
+  <circle cx="1000" cy="150" r="7" fill="#efb49a"/>
+  <g fill="#fff" font-family="Segoe UI, Arial, sans-serif">
+    <text x="80" y="105" font-size="30" font-weight="600">Runtime Ready</text>
+    <text x="80" y="239" font-size="68" font-weight="600" letter-spacing="-2">Bridging the gap</text>
+    <text x="80" y="320" font-size="68" font-weight="600" letter-spacing="-2">between AI</text>
+    <text x="80" y="401" font-size="68" font-weight="600" letter-spacing="-2">and business.</text>
+    <text x="80" y="556" font-size="24" fill="#c8d2d9">AI optimization · Integrations · Custom software · Technical advisory</text>
+  </g>
+  <rect x="80" y="140" width="50" height="3" fill="#efb49a"/>
+</svg>
